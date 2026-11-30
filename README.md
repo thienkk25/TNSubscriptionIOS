@@ -1603,5 +1603,9 @@ Two kinds of text are not keys (Hai loại chữ không có trong danh sách key
 
 ## License
 
-MIT @ Thien Nguyen
+TNSubscriptionIOS is released under the MIT License. Copyright (c) 2026 Thien Nguyen.
+See [LICENSE](LICENSE) for the full text.
+
+The vendor SDKs this package depends on (RevenueCat, Adapty, Qonversion) are separate projects,
+distributed under their own licenses.
 
