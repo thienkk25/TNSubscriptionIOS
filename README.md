@@ -4,12 +4,23 @@ A reusable Swift Package for iOS subscription management, with **four interchang
 
 - **Pick the engine per app** — configuration and the common API are identical in all four; see [what is the same and what differs](#what-is-the-same-what-differs-cái-gì-giống-cái-gì-khác) (**Chọn engine theo từng app** — cấu hình và phần API chung giống hệt nhau ở cả bốn; xem [cái gì giống, cái gì khác](#what-is-the-same-what-differs-cái-gì-giống-cái-gì-khác))
 - Built-in paywall UI **or** bring your own custom paywall (Paywall có sẵn **hoặc** tự custom hoàn toàn)
+- Built-in **coin/gem store** UI for consumables, customisable the same way (**Cửa hàng coin/gem** có sẵn cho consumable, tuỳ chỉnh theo cùng cách)
 - **Multiple entitlements** support (Hỗ trợ **nhiều entitlements**)
 - **Introductory and promotional offers**, plus App Store offer codes; iOS 18 **win-back** offers in `TNSubscriptionCore` and `TNSubscriptionAdapty` (Ưu đãi **người mới và promotional**, cùng offer code của App Store; ưu đãi **win-back** của iOS 18 trong `TNSubscriptionCore` và `TNSubscriptionAdapty`)
 - **Consumables & virtual currency** — local coin/gem balances in every engine, plus cloud-synced RevenueCat In-App Currencies in `TNSubscriptionIOS` (**Consumable & tiền tệ ảo** — số dư coin/gem cục bộ ở mọi engine, cùng tiền tệ ảo đồng bộ cloud của RevenueCat trong `TNSubscriptionIOS`)
 - **No paywall flicker for paying users** — a warm-start cache unlocks them before the first network call (**Không nhoáng paywall với người đã trả tiền** — warm-start cache mở khoá trước cả lần gọi mạng đầu tiên)
 - Works with both **UIKit** and **SwiftUI** (Hoạt động với cả **UIKit** và **SwiftUI**)
 - **Diagnostics**: log levels, a pluggable log handler, API key validation and readable failure reasons (**Chẩn đoán**: mức log, log handler tùy biến, validate API key và lý do lỗi rõ ràng)
+
+### Built-in UI (Giao diện có sẵn)
+
+Both screens ship with the package, work with every engine, and are styled through one config each. Every colour and every text can be changed.
+(Cả hai màn hình có sẵn trong package, chạy với mọi engine, và tuỳ chỉnh qua một config cho mỗi màn. Đổi được mọi màu và mọi chữ.)
+
+| Paywall — `DefaultPaywallConfig` | Consumable store — `DefaultConsumableStoreConfig` |
+|:---:|:---:|
+| <img src="docs/images/default-paywall.jpg" width="280" alt="Default paywall"> | <img src="docs/images/default-consumable-store.jpg" width="280" alt="Default consumable store"> |
+| [§3 Option A](#option-a-default-paywall-paywall-mặc-định) | [§5 Option A](#option-a-default-store-cửa-hàng-mặc-định) |
 
 ### Used in production (Đang chạy thực tế)
 
@@ -606,6 +617,8 @@ Three ways, and you can mix them in one app (Ba cách, và có thể dùng lẫn
 
 Package provides a built-in paywall. Just pass a config. (Package cung cấp paywall đẹp sẵn. Chỉ cần truyền config.)
 
+<img src="docs/images/default-paywall.jpg" width="260" alt="Default paywall">
+
 #### UIKit
 
 ```swift
@@ -1073,6 +1086,8 @@ lands, and a currency switcher when you sell more than one. It loads the product
 (Cửa hàng dựng sẵn dành cho việc bán tiền ảo, không phải subscription: ví hiện số dư trực tiếp, lưới
 các gói có đống coin to dần theo gói, nhãn "+X% BONUS" tính từ giá App Store, ruy băng "BEST VALUE" /
 "MOST POPULAR", hiệu ứng "+500" khi mua xong, và nút chuyển loại tiền khi bán nhiều loại. Tự tải sản phẩm.)
+
+<img src="docs/images/default-consumable-store.jpg" width="260" alt="Default consumable store">
 
 ```swift
 // SwiftUI
