@@ -113,7 +113,8 @@ dùng những gì trong bảng này thì đổi engine chỉ cần đổi `impor
 | Status (Trạng thái) | `isPremium`, `activeEntitlements`, `entitlementState`, `hasEntitlement(_:)`, `productIDs(for:)`, `currentPlanProductID`, `currentPlanDisplayName`, `currentProductID(for:)`, `entitlementError` |
 | Loading & actions (Tải & thao tác) | `checkSubscriptionStatus()`, `resolveEntitlement()`, `fetchOfferings(offeringIdentifier:)`, `loadOfferings(offeringIdentifier:)`, `isLoadingOfferings`, `offeringsError`, `isPurchasing`, `restorePurchases(completion:)`, `restorePurchasesAsync()`, `presentOfferCodeRedemption()` |
 | Paywall | `DefaultPaywallConfig`, `TNPaywallText`, `TNDefaultPaywallView`, `TNSubscription.presentDefaultPaywall(from:config:)`, `TNSubscription.presentPaywall(from:content:)` |
-| Consumables | `TNConsumableProduct`, `TNConsumableManager.configure(products:)`, `loadProducts()`, `purchaseAsync(productId:)`, `balance(for:)`, `canAfford(_:currency:)`, `addBalance(_:for:)`, `deductBalance(_:for:)`, `setBalance(_:for:)` |
+| Consumables | `TNConsumableProduct`, `TNConsumableManager.configure(products:)`, `loadProducts()`, `purchaseAsync(productId:)`, `balance(for:)`, `canAfford(_:currency:)`, `addBalance(_:for:)`, `deductBalance(_:for:)`, `setBalance(_:for:)`, `configuredProducts`, `currencies` |
+| Consumable store (Cửa hàng consumable) | `DefaultConsumableStoreConfig`, `TNConsumableStoreText`, `TNConsumableStoreView`, `TNConsumableManager.shared.presentDefaultStore(from:config:)` |
 | Identity & logs (Danh tính & log) | `TNSubscription.clientId`, `deviceId`, `identityHeaders(userId:)`, `displayName(forProductID:)`, `logLevel`, `logHandler` |
 
 **Different between engines.** (Khác nhau giữa các engine.)
@@ -212,6 +213,9 @@ dịch của nhau, hai cache cãi nhau xem ai là premium.)
    (**Không tự dựng paywall từ đầu** trừ khi thiết kế thật sự không đạt được bằng `DefaultPaywallConfig`.
    Nếu cần paywall riêng, đọc state và mua qua `TNSubscription.shared` — mục 3, Option B; không viết lại
    phần mua.)
+   The same goes for a coin/gem shop: use `TNConsumableStoreView` with `DefaultConsumableStoreConfig`
+   (README §5, Option A) before writing one. (Cửa hàng coin/gem cũng vậy: dùng `TNConsumableStoreView`
+   với `DefaultConsumableStoreConfig` — mục 5, Option A — trước khi tự viết.)
 6. **Show nothing while `entitlementState == .unknown`.** Show the paywall only on `.locked`; showing
    it on `.unknown` is what makes paying users see a paywall flash at every launch.
    (**Không hiển thị gì khi `entitlementState == .unknown`.** Chỉ hiện paywall khi `.locked`.)
@@ -241,7 +245,8 @@ dịch của nhau, hai cache cãi nhau xem ai là premium.)
 | Billing problem / renewal info (Lỗi thanh toán, gia hạn) | `entitlementInfo(for:)`, `customerInfo` | Receipt parsing, `Transaction.currentEntitlements` loops |
 | Manage subscriptions / redeem code (Quản lý đăng ký, nhập mã) | `showManageSubscriptions()`, `presentOfferCodeRedemption()` | `AppStore.showManageSubscriptions` / scene lookup code |
 | Refund sheet (Hoàn tiền) | `requestRefund(for:)` (Core, Adapty, Qonversion) | `Transaction.beginRefundRequest` code |
-| Coins, gems, credits (Consumable) | `TNConsumableManager.configure(products:)`, `.shared.purchaseAsync(productId:)`, `balance(for:)`, `deductBalance(_:for:)`, `spendAsync(...)` | A coin store, Keychain balance code, transaction dedup |
+| Coins, gems, credits (Consumable) | `TNConsumableManager.configure(products:)`, `.shared.purchaseAsync(productId:)`, `balance(for:)`, `deductBalance(_:for:)`, `spendAsync(...)` | Keychain balance code, transaction dedup |
+| A coin/gem shop screen (Màn hình cửa hàng coin) | `TNConsumableStoreView(config:)`, `.shared.presentDefaultStore(from:config:)`, styled by `DefaultConsumableStoreConfig` | A shop view, pack cards, "best value" maths |
 | RevenueCat virtual currencies | `TNInAppCurrencyManager` (RevenueCat engine only, §6) | Calls to `Purchases.shared.virtualCurrencies()` |
 | A stable user/device ID for your backend (ID cho backend) | `TNSubscription.clientId`, `identityHeaders(userId:)`, `request.applyingTNIdentityHeaders()` | A `KeychainHelper`, a UUID stored in `UserDefaults` |
 | Log in / out a user (Đăng nhập, đăng xuất) | `identify(_:)`, `logout()` (Adapty, Qonversion); `customerUserId` in `TNSubscriptionConfig` (RevenueCat) | Direct vendor SDK identity calls |
@@ -267,6 +272,8 @@ for subscriptions, paywalls, consumables and client identity. Read its README se
   directly for anything the package already does.
 - Show nothing while `entitlementState == .unknown`; show the paywall only on `.locked`.
 - Customise the built-in paywall through `DefaultPaywallConfig` before writing a custom one.
+- For coins/gems, show `TNConsumableStoreView` styled with `DefaultConsumableStoreConfig`
+  before writing a custom shop.
 ```
 
 ### Example prompts (Prompt mẫu)
@@ -334,8 +341,10 @@ Read README section 5 first. Do not write your own balance storage, Keychain cod
 transaction handling.
 
 Products: <com.app.coins100 → 100 coins, com.app.coins500 → 500 coins>, currency "<coins>".
-Configure at launch, show a coin shop with the loaded StoreKit prices, and spend coins with
-deductBalance(_:for:) when the user <ACTION>.
+Configure at launch. For the shop, use the built-in TNConsumableStoreView styled with
+DefaultConsumableStoreConfig (<colours / currency name / icon>) instead of writing a shop view.
+Spend coins with deductBalance(_:for:) when the user <ACTION>, and open the store when they
+cannot afford it.
 ```
 
 **5. Replace existing purchase code with the package (Thay code mua hàng cũ bằng package)**
@@ -1055,7 +1064,135 @@ TNConsumableManager.configure(products: [
 ])
 ```
 
-### UIKit
+### Option A: Default Store (Cửa hàng mặc định)
+
+A ready-made store built for selling currency, not subscriptions: a wallet with the live balance,
+a grid of packs whose coin pile grows with the pack size, "+X% BONUS" tags worked out from the
+App Store prices, "BEST VALUE" / "MOST POPULAR" ribbons, a "+500" celebration when a purchase
+lands, and a currency switcher when you sell more than one. It loads the products itself.
+(Cửa hàng dựng sẵn dành cho việc bán tiền ảo, không phải subscription: ví hiện số dư trực tiếp, lưới
+các gói có đống coin to dần theo gói, nhãn "+X% BONUS" tính từ giá App Store, ruy băng "BEST VALUE" /
+"MOST POPULAR", hiệu ứng "+500" khi mua xong, và nút chuyển loại tiền khi bán nhiều loại. Tự tải sản phẩm.)
+
+```swift
+// SwiftUI
+.sheet(isPresented: $showStore) {
+    TNConsumableStoreView(config: DefaultConsumableStoreConfig(currency: "coins"))
+}
+
+// UIKit
+TNConsumableManager.shared.presentDefaultStore(from: self, config: DefaultConsumableStoreConfig(currency: "coins"))
+```
+
+Customise it the same way as the paywall: every field is optional.
+(Tuỳ chỉnh giống paywall: mọi thuộc tính đều tuỳ chọn.)
+
+```swift
+let storeConfig = DefaultConsumableStoreConfig(
+    currency: "coins",                                  // nil = every currency, with a switcher (nil = mọi loại tiền)
+    currencyNames: ["coins": "Xu"],                     // default: "coins" → "Coins"
+    currencyIcons: ["coins": "star.circle.fill", "gems": "diamond.fill"],
+    message: "Xu dùng để mở khoá màn chơi mới.",        // line under the balance (dòng dưới số dư)
+    columns: 3,                                         // 1–3 tiles per row (số ô mỗi hàng)
+    mostPopularProductId: "com.yourcompany.yourapp.500coins",
+    dismissAfterPurchase: true,
+    onPurchaseCompleted: { product, reward in           // analytics, unlock what they were buying for
+        Analytics.log("bought_\(product.id)", value: reward)
+    },
+    accentColor: .orange,                               // coins, balance, ribbons (coin, số dư, ruy băng)
+    buttonGradient: LinearGradient(colors: [.orange, .red], startPoint: .leading, endPoint: .trailing),
+    texts: [
+        .navigationTitle: "Cửa hàng",
+        .balance: "Số dư",
+        .bestValue: "ĐÁNG MUA NHẤT",
+        .purchaseSuccessButton: "Tuyệt!",
+    ]
+)
+
+// Your paywall's colours, the store's own layout (Màu của paywall, bố cục của cửa hàng):
+let matching = DefaultConsumableStoreConfig(currency: "coins").themed(like: paywallConfig)
+```
+
+| Field (Thuộc tính) | Default (Mặc định) | What it does (Tác dụng) |
+|---|---|---|
+| `currency` | `nil` | Sell one currency, or all of them with a switcher (Bán một loại tiền, hoặc tất cả kèm nút chuyển) |
+| `currencyNames`, `currencyIcons`, `defaultCurrencyIcon` | capitalised ID (translated via `Localizable`), `dollarsign.circle.fill` | Name and SF Symbol per currency (Tên và SF Symbol theo loại tiền) |
+| `message` | `nil` | A line under the balance (Dòng dưới số dư) |
+| `showBalance` | `true` | The wallet card (Thẻ ví) |
+| `columns` | `2` | Tiles per row, 1–3 (Số ô mỗi hàng) |
+| `showProductDescription` | `false` | The App Store description inside each tile (Mô tả App Store trong ô) |
+| `showBonusBadge` | `true` | "+X% BONUS": how much more per unit than the worst-value pack (Nhận thêm bao nhiêu so với gói kém nhất) |
+| `showBestValueBadge`, `bestValueProductId` | `true`, auto | "BEST VALUE" ribbon; auto picks the cheapest per unit (Tự chọn gói có đơn giá rẻ nhất) |
+| `mostPopularProductId` | `nil` | "MOST POPULAR" ribbon (Ruy băng "Phổ biến nhất") |
+| `dismissAfterPurchase` | `false` | Close after the celebration (Đóng sau hiệu ứng mua xong) |
+| `onPurchaseCompleted` | `nil` | Called with the product and the reward credited (Gọi kèm sản phẩm và số lượng đã cộng) |
+| `privacyURL`, `termsURL` | `nil` | Footer links (Liên kết cuối trang) |
+| Colours (Màu) | dark purple and gold, green price buttons (tím đậm, vàng, nút giá xanh) | `accentColor`, `bonusColor`, `backgroundGradient`, `textPrimaryColor`, `textSecondaryColor`, `textMutedColor`, `tileColor`, `highlightedTileColor`, `buttonGradient`, `buttonTextColor`, `preferredColorScheme`, `closeButtonTint` |
+| `texts` | built-in English (tiếng Anh có sẵn) | Any `TNConsumableStoreText` key. `"+%d%% BONUS"` is overridable only in `Localizable` (Chuỗi có placeholder chỉ đổi qua `Localizable`) |
+
+> Purchases, Ask to Buy (pending), cancellation and errors are handled inside the store — a
+> cancelled purchase shows nothing, a pending one explains that the balance updates once approved.
+> (Mua, Ask to Buy (chờ duyệt), huỷ và lỗi đều được xử lý trong cửa hàng — huỷ thì không hiện gì,
+> chờ duyệt thì báo số dư sẽ cập nhật khi được duyệt.)
+
+### Translating the store (Dịch cửa hàng sang ngôn ngữ khác)
+
+The package ships English text only. Every built-in string is looked up in **your app's**
+`Localizable` file first (`.xcstrings` or `.strings`), keyed by the English text, so adding the
+keys below to your String Catalog translates the store for every language you support — no code.
+Xcode does not pull these keys out of the package for you: add them to the catalog by hand.
+(Package chỉ có sẵn tiếng Anh. Mọi chữ có sẵn đều được tra trong file `Localizable` **của app** trước
+— `.xcstrings` hoặc `.strings` — với key là chữ tiếng Anh, nên chỉ cần thêm các key dưới đây vào String
+Catalog là cửa hàng được dịch sang mọi ngôn ngữ app hỗ trợ, không cần code. Xcode không tự lấy các key
+này từ package: hãy thêm tay vào catalog.)
+
+| Key in `texts` (Key trong `texts`) | English text = `Localizable` key (Chữ tiếng Anh = key trong `Localizable`) |
+|---|---|
+| `.navigationTitle` | `Store` |
+| `.close` | `Close` |
+| `.balance` | `Your balance` |
+| `.productsUnavailable` | `Products could not be loaded.` |
+| `.retry` | `Retry` |
+| `.bestValue` | `BEST VALUE` |
+| `.mostPopular` | `MOST POPULAR` |
+| `.purchaseSuccessTitle` | `Purchase complete` |
+| `.purchaseSuccessButton` | `Awesome!` |
+| `.ok` | `OK` |
+| `.purchaseFailedTitle` | `Purchase Failed` |
+| `.purchasePendingTitle` | `Waiting for Approval` |
+| `.purchasePendingMessage` | `Your purchase needs to be approved before it can complete. Your balance updates automatically once it is.` |
+| `.privacyPolicy` | `Privacy Policy` |
+| `.termsOfUse` | `Terms of Use` |
+| `.legalDisclaimer` | `Payment will be charged to your Apple ID. Items are used up as you spend them and cannot be restored.` |
+| `.storeUnavailable` | `The store is not available right now.` |
+| — (placeholder, `Localizable` only) | `+%d%% BONUS` |
+| — (currency name, `Localizable` or `currencyNames`) | The capitalised currency ID, e.g. `Coins`, `Gems` (ID viết hoa chữ đầu) |
+
+Prefer code? Pass already-translated values instead; anything you pass wins over `Localizable`.
+(Muốn dùng code? Truyền giá trị đã dịch; giá trị bạn truyền được ưu tiên hơn `Localizable`.)
+
+```swift
+DefaultConsumableStoreConfig(
+    currencyNames: ["coins": String(localized: "Coins")],
+    message: String(localized: "Coins unlock new levels."),
+    texts: [.balance: String(localized: "Your balance")]
+)
+```
+
+Localised for you, with nothing to add (Tự đổi theo người dùng, không cần thêm gì): prices come
+from the App Store in the user's storefront currency, amounts are formatted for their locale
+(`1,500` / `1.500`), and pack descriptions use your App Store Connect localisations.
+(Giá lấy từ App Store theo storefront và tiền tệ của người dùng, số lượng định dạng theo locale, mô tả gói
+dùng bản dịch trên App Store Connect.)
+
+### Option B: Custom Store (Cửa hàng tự thiết kế)
+
+Everything the default store uses is public: `storeProducts` (App Store products, cheapest first),
+`configuredProducts` / `consumableProduct(for:)` (your reward and currency), `currencies`,
+`isLoadingProducts`, `loadError`, `isPurchasing`, `purchaseAsync(product:)` and `balances`.
+(Mọi thứ cửa hàng mặc định dùng đều public, nên có thể tự dựng giao diện riêng.)
+
+#### UIKit
 
 ```swift
 import TNSubscriptionIOS
@@ -1105,7 +1242,7 @@ class ShopViewController: UIViewController {
 }
 ```
 
-### SwiftUI
+#### SwiftUI
 
 ```swift
 import TNSubscriptionIOS

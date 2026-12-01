@@ -186,18 +186,8 @@ package struct TNPaywallScreen<Engine: TNPaywallEngine>: View {
         selectedPackage = displayedPackages.first { manager.isRecommended($0) } ?? displayedPackages.first
     }
 
-    /// The toolbar's Close button. Tinted only when `closeButtonTint` is set, so by default it is
-    /// the plain system control (the standard Liquid Glass capsule on iOS 26).
-    /// (Nút Close trên toolbar. Chỉ tô màu khi có `closeButtonTint`, nên mặc định nó là control
-    /// chuẩn của hệ thống — viên nang Liquid Glass trên iOS 26.)
-    @ViewBuilder
     private var closeButton: some View {
-        let button = Button(config.text(.close)) { dismiss() }
-        if let tint = config.closeButtonTint {
-            button.foregroundStyle(tint)
-        } else {
-            button
-        }
+        TNCloseButton(config.text(.close), tint: config.closeButtonTint) { dismiss() }
     }
 
     // MARK: - Header
@@ -524,13 +514,7 @@ package struct TNPaywallScreen<Engine: TNPaywallEngine>: View {
     }
 
     private func badge(_ text: String, fg: Color, bg: Color) -> some View {
-        Text(text)
-            .font(.system(size: 9, weight: .black))
-            .foregroundStyle(fg)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(bg)
-            .clipShape(Capsule())
+        TNBadge(text, foreground: fg, background: bg)
     }
 
     /// The plan's name: your replacement from `texts` if set, otherwise the built-in name. A plan with
@@ -616,18 +600,12 @@ package struct TNPaywallScreen<Engine: TNPaywallEngine>: View {
 
     // MARK: - Footer
 
-    @ViewBuilder
     private var legalLinksRow: some View {
-        HStack(spacing: 20) {
-            if let privacyURL = config.privacyURL {
-                Link(config.text(.privacyPolicy), destination: privacyURL)
-            }
-            if let termsURL = config.termsURL {
-                Link(config.text(.termsOfUse), destination: termsURL)
-            }
-        }
-        .font(.caption2)
-        .foregroundStyle(config.textMutedColor)
+        TNLegalLinks(
+            privacyURL: config.privacyURL, privacyTitle: config.text(.privacyPolicy),
+            termsURL: config.termsURL, termsTitle: config.text(.termsOfUse),
+            color: config.textMutedColor
+        )
     }
 
     private var footerActions: some View {

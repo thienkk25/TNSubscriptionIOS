@@ -190,6 +190,10 @@ final class TNEngineContractTests: XCTestCase {
         let _: Bool = TNConsumableManager.isConfigured
         coins.configureSpendHandler { _, _, _ in true }
         let _: Bool = try await coins.spendAsync(1, currency: "coins")
+        let _: [TNConsumableProduct] = coins.configuredProducts
+        let _: [String] = coins.currencies
+        let _ = TNConsumableStoreView(config: DefaultConsumableStoreConfig(currency: "coins").themed(like: DefaultPaywallConfig()))
+        coins.presentDefaultStore(from: UIViewController(), config: DefaultConsumableStoreConfig())
     }
 
     /// Settings this engine cannot honour are reported, never silently dropped.

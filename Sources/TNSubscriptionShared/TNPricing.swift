@@ -169,6 +169,66 @@ package enum TNPriceMath {
         guard let cheapest = priced.min(by: { $0.1 < $1.1 }) else { return packages.first }
         return cheapest.0
     }
+
+    // MARK: Consumable packs (Gói consumable)
+
+    /// A consumable pack reduced to what the value maths needs.
+    /// (Một gói consumable, chỉ giữ những gì phép tính giá trị cần.)
+    package struct PackPrice: Equatable {
+        package let id: String
+        package let price: Decimal
+        package let reward: Int
+
+        package init(id: String, price: Decimal, reward: Int) {
+            self.id = id
+            self.price = price
+            self.reward = reward
+        }
+
+        /// The price of one unit, e.g. one coin; `nil` when the pack credits nothing.
+        /// (Giá của một đơn vị, ví dụ một coin; `nil` khi gói không cộng gì.)
+        ///
+        /// In `Double`, for the reason `savingsPercentage` gives: StoreKit prices carry long
+        /// mantissas, and a further `Decimal` division on them is not to be trusted.
+        /// (Dùng `Double`, cùng lý do như `savingsPercentage`: giá StoreKit có phần định trị dài, chia
+        /// `Decimal` thêm lần nữa không đáng tin.)
+        package var unitPrice: Double? {
+            let value = Double(truncating: price as NSDecimalNumber)
+            guard reward > 0, value.isFinite, value > 0 else { return nil }
+            return value / Double(reward)
+        }
+    }
+
+    /// "+X% bonus" per pack: how much more you get for the money than in the dearest pack per
+    /// unit — the way stores advertise bigger packs. Packs with no bonus are left out.
+    /// (Mức "+X% bonus" của từng gói: nhận thêm bao nhiêu so với gói có đơn giá đắt nhất — cách các
+    /// cửa hàng quảng cáo gói lớn. Gói không có bonus thì không có trong kết quả.)
+    package static func packBonus(_ packs: [PackPrice]) -> [String: Int] {
+        guard let baseline = packs.compactMap(\.unitPrice).max() else { return [:] }
+        var result: [String: Int] = [:]
+        for pack in packs {
+            guard let unit = pack.unitPrice else { continue }
+            let percent = (baseline / unit - 1) * 100
+            // A hair of rounding noise must not show up as "+0%" or flip to "+1%".
+            guard percent.isFinite, percent >= 1 else { continue }
+            result[pack.id] = Int(percent.rounded(.down))
+        }
+        return result
+    }
+
+    /// The pack with the cheapest unit price — but only when there is a choice to make and it
+    /// really is cheaper than another pack. A single pack, or packs all priced alike, have no
+    /// "best value".
+    /// (Gói có đơn giá rẻ nhất — chỉ khi có nhiều lựa chọn và nó thật sự rẻ hơn một gói khác. Một gói
+    /// duy nhất, hoặc các gói cùng đơn giá, thì không có "giá trị nhất".)
+    package static func bestValuePackID(_ packs: [PackPrice]) -> String? {
+        let priced = packs.compactMap { pack in pack.unitPrice.map { (pack.id, $0) } }
+        guard priced.count > 1,
+              let cheapest = priced.min(by: { $0.1 < $1.1 }),
+              let dearest = priced.max(by: { $0.1 < $1.1 }),
+              cheapest.1 < dearest.1 * 0.995 else { return nil }
+        return cheapest.0
+    }
 }
 
 // MARK: - Period Helpers

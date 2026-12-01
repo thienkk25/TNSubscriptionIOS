@@ -546,6 +546,22 @@ public final class TNConsumableManager: ObservableObject {
 
     // MARK: - Helpers
 
+    /// Every product passed to `configure(products:)`, in the order given.
+    /// (Mọi sản phẩm đã truyền vào `configure(products:)`, theo đúng thứ tự.)
+    ///
+    /// These are your definitions (ID, reward, currency); `storeProducts` holds what the App Store
+    /// returned for them (name, price). Use `consumableProduct(for:)` to go from one to the other.
+    /// (Đây là định nghĩa của bạn — ID, phần thưởng, loại tiền; `storeProducts` là những gì App Store
+    /// trả về cho chúng — tên, giá. Dùng `consumableProduct(for:)` để đi từ cái này sang cái kia.)
+    public var configuredProducts: [TNConsumableProduct] { products }
+
+    /// The configured currencies, each once, in the order they first appear.
+    /// (Các loại tiền đã cấu hình, mỗi loại một lần, theo thứ tự xuất hiện đầu tiên.)
+    public var currencies: [String] {
+        var seen = Set<String>()
+        return products.map(\.currency).filter { seen.insert($0).inserted }
+    }
+
     /// The configured definition for a product ID.
     /// (Định nghĩa đã cấu hình của một product ID.)
     public func consumableProduct(for productId: String) -> TNConsumableProduct? {

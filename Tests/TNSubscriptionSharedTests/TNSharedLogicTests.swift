@@ -252,6 +252,113 @@ final class TNRecommendedPlanTests: XCTestCase {
     }
 }
 
+// MARK: - Consumable Store Value Badges
+
+final class TNConsumablePackValueTests: XCTestCase {
+
+    private let packs = [
+        TNPriceMath.PackPrice(id: "100", price: 0.99, reward: 100),    // 0.0099 / coin
+        TNPriceMath.PackPrice(id: "500", price: 3.99, reward: 500),    // 0.00798 / coin
+        TNPriceMath.PackPrice(id: "1500", price: 9.99, reward: 1500),  // 0.00666 / coin
+    ]
+
+    func testBonusIsMeasuredAgainstTheDearestUnitPrice() {
+        let bonus = TNPriceMath.packBonus(packs)
+        XCTAssertNil(bonus["100"], "The baseline pack has no bonus, so it gets no tag.")
+        XCTAssertEqual(bonus["500"], 24)
+        XCTAssertEqual(bonus["1500"], 48)
+    }
+
+    /// StoreKit hands prices over as `Decimal`s built from binary doubles, e.g. 3.990000000000001024.
+    /// The first preview of the store put "BEST VALUE" on the smallest pack; this pins the maths to
+    /// prices shaped like that.
+    /// (StoreKit trả giá dạng `Decimal` dựng từ số double nhị phân. Bản preview đầu tiên của cửa hàng
+    /// gắn nhầm "BEST VALUE" cho gói nhỏ nhất; test này khoá phép tính với giá có dạng như vậy.)
+    func testStoreKitShapedPricesPickTheBiggestPack() {
+        let storeKitLike = [
+            TNPriceMath.PackPrice(id: "100", price: Decimal(0.99), reward: 100),
+            TNPriceMath.PackPrice(id: "500", price: Decimal(3.99), reward: 500),
+            TNPriceMath.PackPrice(id: "1500", price: Decimal(9.99), reward: 1500),
+        ]
+        XCTAssertEqual(TNPriceMath.bestValuePackID(storeKitLike), "1500")
+        XCTAssertEqual(TNPriceMath.packBonus(storeKitLike)["1500"], 48)
+        XCTAssertNil(TNPriceMath.packBonus(storeKitLike)["100"])
+    }
+
+    func testBestValueIsTheCheapestPerUnit() {
+        XCTAssertEqual(TNPriceMath.bestValuePackID(packs), "1500")
+    }
+
+    func testNoBestValueWithoutARealChoice() {
+        XCTAssertNil(TNPriceMath.bestValuePackID([packs[0]]), "A single pack is not the best of anything.")
+        let flat = [
+            TNPriceMath.PackPrice(id: "a", price: 1, reward: 100),
+            TNPriceMath.PackPrice(id: "b", price: 5, reward: 500),
+        ]
+        XCTAssertNil(TNPriceMath.bestValuePackID(flat), "Equal unit prices have no best value.")
+        XCTAssertTrue(TNPriceMath.packBonus(flat).isEmpty)
+    }
+
+    func testAPackThatCreditsNothingIsIgnored() {
+        let broken = packs + [TNPriceMath.PackPrice(id: "zero", price: 0.99, reward: 0)]
+        XCTAssertNil(TNPriceMath.PackPrice(id: "zero", price: 0.99, reward: 0).unitPrice)
+        XCTAssertEqual(TNPriceMath.bestValuePackID(broken), "1500")
+        XCTAssertNil(TNPriceMath.packBonus(broken)["zero"])
+    }
+
+    /// A price of 0 — a free pack, or a price StoreKit failed to parse — must not win "best value"
+    /// with an infinite bonus. That is exactly what put the badge on the wrong pack in the first
+    /// preview, where StoreKitTest under a comma-decimal locale read "0.99" as 0.
+    /// (Giá 0 — gói miễn phí, hoặc giá StoreKit đọc sai — không được thắng "giá trị nhất" với bonus
+    /// vô hạn. Đó chính là lý do bản preview đầu gắn nhãn sai gói, khi StoreKitTest dưới locale dùng
+    /// dấu phẩy thập phân đọc "0.99" thành 0.)
+    func testAZeroPriceNeverWins() {
+        let withFree = packs + [TNPriceMath.PackPrice(id: "free", price: 0, reward: 100)]
+        XCTAssertEqual(TNPriceMath.bestValuePackID(withFree), "1500")
+        XCTAssertNil(TNPriceMath.packBonus(withFree)["free"])
+    }
+
+    func testStoreConfigDefaultsAndOverrides() {
+        let defaults = DefaultConsumableStoreConfig()
+        XCTAssertNil(defaults.currency, "nil sells every configured currency.")
+        XCTAssertEqual(defaults.columns, 2)
+        XCTAssertNil(defaults.mostPopularProductId, "No pack is called popular unless the app says so.")
+        XCTAssertEqual(defaults.name(for: "gems"), "Gems")
+        XCTAssertEqual(defaults.icon(for: "gems"), "dollarsign.circle.fill")
+        XCTAssertEqual(defaults.text(.navigationTitle), "Store")
+        for key in TNConsumableStoreText.allCases {
+            XCTAssertFalse(key.defaultValue.isEmpty, "\(key) has no built-in text, so the store would show a blank.")
+        }
+
+        let custom = DefaultConsumableStoreConfig(
+            currencyNames: ["coins": "Xu"],
+            currencyIcons: ["coins": "star.circle.fill"],
+            texts: [.navigationTitle: "Cửa hàng"]
+        )
+        XCTAssertEqual(custom.name(for: "coins"), "Xu")
+        XCTAssertEqual(custom.icon(for: "coins"), "star.circle.fill")
+        XCTAssertEqual(custom.text(.navigationTitle), "Cửa hàng")
+        XCTAssertEqual(custom.text(.retry), "Retry")
+    }
+
+    func testThemedLikeCopiesThePaywallColoursButKeepsOwnLinks() {
+        let paywall = DefaultPaywallConfig(
+            privacyURL: URL(string: "https://example.com/privacy"),
+            termsURL: URL(string: "https://example.com/terms"),
+            accentColor: .orange,
+            preferredColorScheme: .light,
+            closeButtonTint: .red
+        )
+        let ownTerms = URL(string: "https://example.com/store-terms")
+        let store = DefaultConsumableStoreConfig(termsURL: ownTerms).themed(like: paywall)
+        XCTAssertEqual(store.accentColor, .orange)
+        XCTAssertEqual(store.preferredColorScheme, .light)
+        XCTAssertEqual(store.closeButtonTint, .red)
+        XCTAssertEqual(store.privacyURL, paywall.privacyURL, "A link the store did not set comes from the paywall.")
+        XCTAssertEqual(store.termsURL, ownTerms, "A link the store set is kept.")
+    }
+}
+
 // MARK: - Warm-Start Cache
 
 final class TNEntitlementCacheTests: XCTestCase {
