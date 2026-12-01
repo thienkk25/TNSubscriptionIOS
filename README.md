@@ -174,6 +174,204 @@ main actor.)
 
 ---
 
+## Using this package with an AI coding assistant (Dùng package này cùng AI coding assistant)
+
+If you integrate this package with Claude, Cursor, Copilot or any other AI assistant, give it this
+section first. AI assistants tend to write their own `SubscriptionManager`, `StoreKitService`,
+`KeychainHelper` or paywall view out of habit — but the package already ships every one of those, and a
+second copy fights the first: two StoreKit listeners finish each other's transactions, two caches
+disagree about who is premium.
+(Nếu tích hợp package bằng Claude, Cursor, Copilot hay AI nào khác, hãy cho AI đọc mục này trước. AI hay
+tự viết `SubscriptionManager`, `StoreKitService`, `KeychainHelper` hay màn paywall theo thói quen — nhưng
+package đã có sẵn tất cả, và bản thứ hai sẽ đá nhau với bản có sẵn: hai listener StoreKit finish giao
+dịch của nhau, hai cache cãi nhau xem ai là premium.)
+
+### Rules for the assistant (Quy tắc cho AI)
+
+1. **Import exactly one engine**, and use `TNSubscription` (an alias of that engine's class). Never
+   import two engines, and never import `TNSubscriptionShared` directly — every engine re-exports it.
+   (**Chỉ import đúng một engine**, dùng `TNSubscription`. Không import hai engine, không import trực tiếp
+   `TNSubscriptionShared`.)
+2. **Do not create a subscription manager, store service or wrapper class.** `TNSubscription.shared`
+   *is* the manager: it is an `ObservableObject` with `@Published` state, usable directly from SwiftUI
+   and Combine. (**Không tạo class quản lý subscription hay wrapper.** `TNSubscription.shared` chính là
+   class quản lý: một `ObservableObject` có state `@Published`, dùng thẳng trong SwiftUI và Combine.)
+3. **Do not call StoreKit or the vendor SDK directly** for anything listed in the table below — no
+   `Product.products(for:)`, no `Transaction.updates` loop, no `Purchases.shared` / `Adapty` /
+   `Qonversion.shared()` calls. The engine already configures the SDK and listens for transactions.
+   (**Không gọi thẳng StoreKit hay SDK nhà cung cấp** cho những việc trong bảng dưới. Engine đã cấu hình
+   SDK và lắng nghe giao dịch.)
+4. **Do not store premium state yourself** — no `UserDefaults` flag, no `@AppStorage("isPremium")`.
+   The engine has a warm-start cache that unlocks synchronously at launch.
+   (**Không tự lưu trạng thái premium** — không flag `UserDefaults`, không `@AppStorage("isPremium")`.
+   Engine đã có cache khởi động nóng mở khoá ngay khi mở app.)
+5. **Do not build a paywall from scratch** unless the design truly cannot be reached through
+   `DefaultPaywallConfig` — colours, header copy, features, close-button tint and every text
+   (`texts: [TNPaywallText: String]`) are configurable. If a custom paywall is needed, read state from
+   `TNSubscription.shared` and buy through it (README §3, Option B); do not re-implement purchasing.
+   (**Không tự dựng paywall từ đầu** trừ khi thiết kế thật sự không đạt được bằng `DefaultPaywallConfig`.
+   Nếu cần paywall riêng, đọc state và mua qua `TNSubscription.shared` — mục 3, Option B; không viết lại
+   phần mua.)
+6. **Show nothing while `entitlementState == .unknown`.** Show the paywall only on `.locked`; showing
+   it on `.unknown` is what makes paying users see a paywall flash at every launch.
+   (**Không hiển thị gì khi `entitlementState == .unknown`.** Chỉ hiện paywall khi `.locked`.)
+7. **Configure once**, at launch, with `TNSubscriptionConfig` — in `App.init()` or
+   `application(_:didFinishLaunchingWithOptions:)`. Put the API key there, nowhere else.
+   (**Chỉ cấu hình một lần** khi khởi động bằng `TNSubscriptionConfig`; API key chỉ đặt ở đó.)
+8. **Before writing any helper, search this README and the engine's own guide** ([CORE.md](CORE.md),
+   [ADAPTY.md](ADAPTY.md), [QONVERSION.md](QONVERSION.md)) for it. If the package has it, use it.
+   (**Trước khi viết helper nào, tìm trong README này và tài liệu của engine.** Package có rồi thì dùng.)
+
+### Need → use this, do not write it (Cần gì → dùng cái này, đừng tự viết)
+
+| Need (Cần) | Use (Dùng) | Do not write (Đừng tự viết) |
+|---|---|---|
+| Set up purchases (Khởi tạo) | `TNSubscription.configure(config: TNSubscriptionConfig(...))` | An `IAPManager` / `StoreManager` singleton |
+| Is the user premium? (Đã premium chưa?) | `TNSubscription.shared.isPremium`, `entitlementState`, `hasEntitlement("id")` | A `UserDefaults` / `@AppStorage` flag |
+| Premium check off the main thread (Kiểm tra ngoài main thread) | `TNSubscription.cachedIsPremium` (Core, Adapty, Qonversion) | A static `isPremium` var guarded by a lock |
+| Plans and prices (Danh sách gói, giá) | `availablePackages`, `loadOfferings(offeringIdentifier:)`, `package.localizedPriceString`; per month and savings: `localizedPricePerMonth`, `savingsPercentage(comparedTo:)` (Core, Adapty, Qonversion) or `package.storeProduct.localizedPricePerMonth` (RevenueCat) | `Product.products(for:)` calls, price-per-month maths |
+| Pre-select the best plan (Chọn sẵn gói tốt nhất) | `isRecommended(_:)` | Your own "best value" rule |
+| Free trial / intro offer text (Chữ dùng thử) | `introOffer(for:)`, `introOfferSummary(for:)` | Eligibility checks, period formatting |
+| Buy (Mua) | `purchaseAsync(package:)` / `purchase(package:completion:)` | `product.purchase()`, `Transaction.updates` loops, `transaction.finish()` |
+| Restore (Khôi phục) | `restorePurchasesAsync()` / `restorePurchases(completion:)` | `AppStore.sync()` wrappers |
+| A paywall (Màn paywall) | `TNDefaultPaywallView(config:)` (SwiftUI), `TNSubscription.presentDefaultPaywall(from:config:)` (UIKit) | A new paywall view and view model |
+| Present your own SwiftUI view from UIKit | `TNSubscription.presentPaywall(from:) { MyView() }` | `UIHostingController` presentation code |
+| Change paywall text / colours (Đổi chữ, màu paywall) | `DefaultPaywallConfig` — `headerTitle`, `accentColor`, `closeButtonTint`, `texts: [TNPaywallText: String]` | A copy of the paywall with edited strings |
+| Current plan name (Tên gói hiện tại) | `currentPlanDisplayName`, `currentPlanProductID` | Product-ID string parsing |
+| Billing problem / renewal info (Lỗi thanh toán, gia hạn) | `entitlementInfo(for:)`, `customerInfo` | Receipt parsing, `Transaction.currentEntitlements` loops |
+| Manage subscriptions / redeem code (Quản lý đăng ký, nhập mã) | `showManageSubscriptions()`, `presentOfferCodeRedemption()` | `AppStore.showManageSubscriptions` / scene lookup code |
+| Refund sheet (Hoàn tiền) | `requestRefund(for:)` (Core, Adapty, Qonversion) | `Transaction.beginRefundRequest` code |
+| Coins, gems, credits (Consumable) | `TNConsumableManager.configure(products:)`, `.shared.purchaseAsync(productId:)`, `balance(for:)`, `deductBalance(_:for:)`, `spendAsync(...)` | A coin store, Keychain balance code, transaction dedup |
+| RevenueCat virtual currencies | `TNInAppCurrencyManager` (RevenueCat engine only, §6) | Calls to `Purchases.shared.virtualCurrencies()` |
+| A stable user/device ID for your backend (ID cho backend) | `TNSubscription.clientId`, `identityHeaders(userId:)`, `request.applyingTNIdentityHeaders()` | A `KeychainHelper`, a UUID stored in `UserDefaults` |
+| Log in / out a user (Đăng nhập, đăng xuất) | `identify(_:)`, `logout()` (Adapty, Qonversion); `customerUserId` in `TNSubscriptionConfig` (RevenueCat) | Direct vendor SDK identity calls |
+| Logs (Log) | `TNSubscription.logLevel`, `TNSubscription.logHandler` | `print` statements around purchases |
+| Validate the API key (Kiểm tra API key) | Nothing — `configure` checks it and logs what is wrong | Prefix checks |
+
+### Paste this into your app's AI instructions (Dán vào file hướng dẫn AI của app)
+
+Put this in your app repository's `CLAUDE.md`, `AGENTS.md`, `.cursorrules` or Copilot instructions, so
+the assistant follows it in every session:
+(Dán đoạn này vào `CLAUDE.md`, `AGENTS.md`, `.cursorrules` hoặc instructions của Copilot trong repo app, để
+AI làm theo ở mọi phiên:)
+
+```markdown
+## In-app purchases: TNSubscriptionIOS
+This app uses the TNSubscriptionIOS Swift package (https://github.com/thienkk25/TNSubscriptionIOS)
+for subscriptions, paywalls, consumables and client identity. Read its README section
+"Using this package with an AI coding assistant" before touching purchase code.
+- Import exactly one engine; use `TNSubscription.shared` as the single source of truth.
+- Do NOT create subscription managers, StoreKit services, Keychain helpers, paywall views or
+  premium flags in UserDefaults. The package provides all of them.
+- Do NOT call StoreKit (`Product.products`, `Transaction.updates`, `finish()`) or the vendor SDK
+  directly for anything the package already does.
+- Show nothing while `entitlementState == .unknown`; show the paywall only on `.locked`.
+- Customise the built-in paywall through `DefaultPaywallConfig` before writing a custom one.
+```
+
+### Example prompts (Prompt mẫu)
+
+Copy one, replace the `<…>` placeholders, and send it to your assistant. Each prompt points the
+assistant at this README first and tells it not to write what the package already has.
+(Copy một prompt, thay các chỗ `<…>`, rồi gửi cho AI. Mỗi prompt đều bảo AI đọc README này trước và không
+tự viết lại những gì package đã có.)
+
+**1. Add subscriptions to an app (Thêm subscription vào app)**
+
+```text
+Integrate the TNSubscriptionIOS Swift package into this app: https://github.com/thienkk25/TNSubscriptionIOS
+
+First read its README, especially "Using this package with an AI coding assistant", and follow
+those rules. Do not write any subscription manager, StoreKit code, Keychain helper or premium flag:
+the package already provides them.
+
+- Engine: <TNSubscriptionIOS (RevenueCat) | TNSubscriptionAdapty | TNSubscriptionQonversion | TNSubscriptionCore (StoreKit only)>
+- Version: from "1.5.0" (up to next major)
+- API key: <YOUR_KEY> (leave empty for TNSubscriptionCore)
+- Entitlement "<premium>" unlocked by these product IDs: <com.app.weekly, com.app.yearly, com.app.lifetime>
+
+Steps:
+1. Add the package with Swift Package Manager and link only the engine above.
+2. Call TNSubscription.configure(config: TNSubscriptionConfig(...)) once at launch.
+3. Gate premium features with TNSubscription.shared.isPremium / hasEntitlement(...).
+   Show nothing while entitlementState is .unknown; show the paywall only when it is .locked.
+4. Use the built-in paywall (TNDefaultPaywallView in SwiftUI, presentDefaultPaywall in UIKit),
+   styled through DefaultPaywallConfig with app name <APP_NAME>, accent colour <#HEX> and
+   these features: <feature 1, feature 2, feature 3>.
+5. Add "Restore Purchases" and "Manage Subscription" to Settings using the package's methods.
+
+List every file you create or change, and explain why each new file is needed.
+```
+
+**2. StoreKit only, no vendor account (Chỉ dùng StoreKit, không cần tài khoản nhà cung cấp)**
+
+```text
+Add in-app subscriptions to this app with TNSubscriptionCore from https://github.com/thienkk25/TNSubscriptionIOS
+(pure StoreKit 2, no API key, no third-party SDK). Read the package's README and CORE.md first.
+
+Products: <com.app.monthly, com.app.yearly> → entitlement "<premium>".
+Create a .storekit configuration file with these products for local testing and attach it to the
+Run scheme. Use the built-in paywall and TNSubscription.shared for all state; do not write your
+own StoreKit code.
+```
+
+**3. Gate one feature (Khoá một tính năng)**
+
+```text
+This app already uses TNSubscriptionIOS (https://github.com/thienkk25/TNSubscriptionIOS).
+Lock <FEATURE, e.g. "HD export"> behind the "<premium>" entitlement:
+- Read access from TNSubscription.shared (hasEntitlement / isPremium); add no new state or flags.
+- When a locked user taps it, present the built-in paywall with DefaultPaywallConfig, setting
+  entitlementId to "<premium>" and the header text to "<Unlock HD export>".
+- Unlock the feature as soon as the purchase completes, without restarting the app.
+```
+
+**4. Coins, gems or credits (Consumable)**
+
+```text
+Add consumable purchases with TNConsumableManager from TNSubscriptionIOS (https://github.com/thienkk25/TNSubscriptionIOS).
+Read README section 5 first. Do not write your own balance storage, Keychain code or
+transaction handling.
+
+Products: <com.app.coins100 → 100 coins, com.app.coins500 → 500 coins>, currency "<coins>".
+Configure at launch, show a coin shop with the loaded StoreKit prices, and spend coins with
+deductBalance(_:for:) when the user <ACTION>.
+```
+
+**5. Replace existing purchase code with the package (Thay code mua hàng cũ bằng package)**
+
+```text
+This app has its own in-app purchase code. Replace it with TNSubscriptionIOS (https://github.com/thienkk25/TNSubscriptionIOS),
+engine <ENGINE>.
+
+1. First list every file and type that does StoreKit / RevenueCat / Adapty / Qonversion work,
+   paywall UI, Keychain or premium caching, and map each one to the package API that replaces it
+   (README: "Need → use this, do not write it"). Wait for my confirmation.
+2. Then migrate call sites to TNSubscription.shared, delete the old files, and keep the same
+   product IDs and entitlement IDs so existing subscribers stay unlocked.
+```
+
+**6. Switch engine (Đổi engine)**
+
+```text
+This app uses TNSubscriptionIOS (https://github.com/thienkk25/TNSubscriptionIOS) with engine <FROM>.
+Switch it to <TO>, following the README section "What is the same, what differs" and the
+migration section of <TO>'s guide (CORE.md / ADAPTY.md / QONVERSION.md).
+Change only what that section says must change: the linked product, the import, the API key and
+anything engine-specific. Keep TNSubscriptionConfig and every TNSubscription call that is common.
+```
+
+**7. Upgrade the package (Nâng cấp package)**
+
+```text
+Upgrade TNSubscriptionIOS (https://github.com/thienkk25/TNSubscriptionIOS) in this app to <VERSION>.
+Read the release notes for every version between the current one and <VERSION>, apply only the
+changes they require, and build. If Xcode cannot find the new version, reset the package caches
+(File → Packages → Reset Package Caches) before anything else.
+```
+
+---
+
 ## Requirements (Yêu cầu)
 
 - iOS 16.0+
