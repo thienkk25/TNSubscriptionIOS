@@ -76,7 +76,62 @@ public enum TNIdentity {
     /// (Chỉ trả về `nil` khi giá trị chuyển lên từ bản build cũ không phải UUID —
     /// Apple từ chối mọi giá trị không phải UUID.)
     public static var appAccountToken: UUID? {
-        UUID(uuidString: clientId)
+        if let custom = customAppAccountToken { return custom }
+        return UUID(uuidString: clientId)
+    }
+
+    // MARK: - Custom appAccountToken (appAccountToken riêng)
+
+    private static let customTokenDefaultsKey = "tn_custom_app_account_token"
+
+    /// The token set with `setAppAccountToken(_:)`, or `nil` when none is set.
+    /// (Token đã đặt bằng `setAppAccountToken(_:)`, hoặc `nil` khi chưa đặt.)
+    public static var customAppAccountToken: UUID? {
+        UserDefaults.standard.string(forKey: customTokenDefaultsKey).flatMap(UUID.init(uuidString:))
+    }
+
+    /// Uses your server's account ID as StoreKit's `appAccountToken` instead of this device's
+    /// `clientId` — call after login with the user's UUID, and with `nil` on logout.
+    /// (Dùng ID tài khoản trên server của bạn làm `appAccountToken` của StoreKit thay cho `clientId`
+    /// của máy — gọi sau khi đăng nhập với UUID của user, và với `nil` khi đăng xuất.)
+    ///
+    /// With a device ID, one user on two iPhones has two tokens and your server has to stitch
+    /// them together. With the account ID, every purchase and every App Store Server Notification
+    /// already carries the account it belongs to. Setting a token attaches it to purchases even
+    /// when `attachAppAccountToken` is `false` — asking for it is the opt-in. It is remembered
+    /// across launches until you pass `nil`. Honoured by `TNSubscriptionCore` and
+    /// `TNSubscriptionAdapty` (on `configure` and `identify`), and by `TNConsumableManager` on
+    /// every engine.
+    /// (Với ID thiết bị, một user dùng hai iPhone có hai token và server phải tự ghép lại. Với ID tài
+    /// khoản, mọi giao dịch và mọi App Store Server Notification đã mang sẵn tài khoản sở hữu nó. Đặt
+    /// token là đủ để gắn vào giao dịch, kể cả khi `attachAppAccountToken` là `false`. Token được nhớ
+    /// qua các lần mở app cho tới khi bạn truyền `nil`. Áp dụng cho `TNSubscriptionCore` và
+    /// `TNSubscriptionAdapty` — lúc `configure` và `identify` — và cho `TNConsumableManager` ở mọi
+    /// engine.)
+    ///
+    /// ```swift
+    /// // After login (Sau khi đăng nhập)
+    /// TNIdentity.setAppAccountToken(UUID(uuidString: user.id))
+    /// // On logout (Khi đăng xuất)
+    /// TNIdentity.setAppAccountToken(nil)
+    /// ```
+    public static func setAppAccountToken(_ token: UUID?) {
+        if let token {
+            UserDefaults.standard.set(token.uuidString, forKey: customTokenDefaultsKey)
+            TNLog.info("A custom appAccountToken is set; purchases will carry it.")
+        } else {
+            UserDefaults.standard.removeObject(forKey: customTokenDefaultsKey)
+            TNLog.info("The custom appAccountToken was cleared.")
+        }
+    }
+
+    /// The token an engine should attach to a purchase: the custom one whenever it is set,
+    /// otherwise the `clientId` one only when the app turned `attachAppAccountToken` on.
+    /// (Token mà engine nên gắn vào giao dịch: token riêng nếu đã đặt, nếu không thì token từ
+    /// `clientId` chỉ khi app bật `attachAppAccountToken`.)
+    package static func tokenToAttach(attachClientId: Bool) -> UUID? {
+        if let custom = customAppAccountToken { return custom }
+        return attachClientId ? appAccountToken : nil
     }
 
     /// The per-install vendor identifier, which resets when the user deletes every app

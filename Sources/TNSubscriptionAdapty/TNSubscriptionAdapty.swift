@@ -265,7 +265,7 @@ public final class TNSubscriptionAdapty: ObservableObject {
             .with(logLevel: TNLog.level.adaptyLevel)
 
         if let userId = config.customerUserId, !userId.isEmpty {
-            let token = config.attachAppAccountToken ? TNIdentity.appAccountToken : nil
+            let token = TNIdentity.tokenToAttach(attachClientId: config.attachAppAccountToken)
             builder = builder.with(customerUserId: userId, withAppAccountToken: token)
         }
 
@@ -379,7 +379,7 @@ public final class TNSubscriptionAdapty: ObservableObject {
     public func identify(_ customerUserId: String) async throws {
         await awaitActivation()
         guard isAdaptyActivated else { throw TNPurchaseError.notActivated }
-        let token = config.attachAppAccountToken ? TNIdentity.appAccountToken : nil
+        let token = TNIdentity.tokenToAttach(attachClientId: config.attachAppAccountToken)
         try await Adapty.identify(customerUserId, withAppAccountToken: token)
         TNLog.info("Identified the Adapty profile with a customer user ID.")
         await resolveEntitlement()

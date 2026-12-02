@@ -113,6 +113,14 @@ public final class TNConsumableManager: ObservableObject {
     private let products: [TNConsumableProduct]
     private var updatesTask: Task<Void, Never>?
     private var spendHandler: SpendHandler?
+    private var creditHandler: CreditHandler?
+    /// Transactions being credited right now. The credit handler is awaited between "already
+    /// credited?" and "mark credited", so without this a retry racing `Transaction.updates` could
+    /// credit one purchase twice.
+    /// (Các giao dịch đang được cộng. Credit handler được `await` giữa bước "đã cộng chưa?" và "đánh
+    /// dấu đã cộng", nên nếu thiếu tập này, một lần thử lại chạy song song với `Transaction.updates`
+    /// có thể cộng một giao dịch hai lần.)
+    private var creditingIDs: Set<UInt64> = []
 
 
     // MARK: - Configure
@@ -211,8 +219,8 @@ public final class TNConsumableManager: ObservableObject {
         //    or a purchase made on another device.
         updatesTask = Task { [weak self] in
             for await result in StoreKit.Transaction.updates {
-                guard case .verified(let transaction) = result else { continue }
-                await self?.process(transaction)
+                guard let verified = TNVerifiedTransaction(result, source: .update) else { continue }
+                await self?.processLoggingFailure(verified)
             }
         }
     }
@@ -254,8 +262,8 @@ public final class TNConsumableManager: ObservableObject {
     @MainActor
     private func recoverUnfinishedTransactions() async {
         for await result in StoreKit.Transaction.unfinished {
-            guard case .verified(let transaction) = result else { continue }
-            await process(transaction)
+            guard let verified = TNVerifiedTransaction(result, source: .unfinished) else { continue }
+            await processLoggingFailure(verified)
         }
         TNLog.debug("[Consumable] Unfinished transaction recovery complete.")
     }
@@ -268,30 +276,62 @@ public final class TNConsumableManager: ObservableObject {
     /// (Thứ tự rất quan trọng: cộng tiền trước, ghi dấu sau, hoàn tất cuối cùng. Nếu hoàn tất
     /// trước khi số dư được lưu, giao dịch sẽ mất nếu app tắt giữa hai bước.)
     @MainActor
-    private func process(_ transaction: StoreKit.Transaction) async {
+    @discardableResult
+    private func process(_ verified: TNVerifiedTransaction) async throws -> Bool {
+        let transaction = verified.transaction
         guard let product = products.first(where: { $0.id == transaction.productID }) else {
             TNLog.verbose("[Consumable] Ignoring \(transaction.productID): not a configured consumable.")
-            return
+            return false
         }
 
         if isProcessed(transaction.id) {
             TNLog.debug("[Consumable] Transaction \(transaction.id) for \(transaction.productID) was already credited; finishing it only.")
             await transaction.finish()
-            return
+            return false
         }
 
         if transaction.revocationDate != nil {
             TNLog.warn("[Consumable] Transaction \(transaction.id) for \(transaction.productID) was refunded; not crediting.")
             markProcessed(transaction.id)
             await transaction.finish()
-            return
+            return false
         }
 
-        addBalance(product.reward, for: product.currency)
+        guard creditingIDs.insert(transaction.id).inserted else {
+            TNLog.debug("[Consumable] Transaction \(transaction.id) is already being credited; skipping the duplicate.")
+            return false
+        }
+        defer { creditingIDs.remove(transaction.id) }
+
+        if let creditHandler {
+            // Throwing leaves the transaction unmarked and unfinished, so StoreKit keeps it and it
+            // is credited on the next try — the payment is never lost.
+            let serverBalance = try await creditHandler(TNConsumableCredit(product: product, transaction: verified))
+            if let serverBalance {
+                setBalance(serverBalance, for: product.currency)
+            } else {
+                addBalance(product.reward, for: product.currency)
+            }
+        } else {
+            addBalance(product.reward, for: product.currency)
+        }
         markProcessed(transaction.id)
         await transaction.finish()
 
         TNLog.info("[Consumable] Credited transaction \(transaction.id): +\(product.reward) \(product.currency) for \(product.id).")
+        return true
+    }
+
+    /// `process`, for the paths with no caller to report to: a failure is logged and the
+    /// transaction waits for the next try.
+    /// (`process` cho các luồng không có ai để báo lỗi: lỗi được ghi log và giao dịch chờ lần thử sau.)
+    @MainActor
+    private func processLoggingFailure(_ verified: TNVerifiedTransaction) async {
+        do {
+            try await process(verified)
+        } catch {
+            TNLog.warn("[Consumable] Your server did not credit transaction \(verified.id) for \(verified.productID) (\(error.localizedDescription)); it will be retried.")
+        }
     }
 
     // MARK: - Load Products
@@ -371,7 +411,13 @@ public final class TNConsumableManager: ObservableObject {
 
         let result: Product.PurchaseResult
         do {
-            result = try await storeProduct.purchase()
+            // Your user ID, when you set one, so your server can tell whose coins these are.
+            // (ID user của bạn, nếu đã đặt, để server biết coin này của ai.)
+            var options: Set<Product.PurchaseOption> = []
+            if let token = TNIdentity.customAppAccountToken {
+                options.insert(.appAccountToken(token))
+            }
+            result = try await storeProduct.purchase(options: options)
         } catch {
             TNLog.error("[Consumable] Purchase of \(productId) FAILED: \(error.localizedDescription)")
             throw error
@@ -379,11 +425,16 @@ public final class TNConsumableManager: ObservableObject {
 
         switch result {
         case .success(let verification):
-            guard case .verified(let transaction) = verification else {
+            guard let verified = TNVerifiedTransaction(verification, source: .purchase) else {
                 TNLog.error("[Consumable] Purchase of \(productId) returned an UNVERIFIED transaction; no balance credited.")
                 throw ConsumableError.verificationFailed
             }
-            await process(transaction)
+            do {
+                try await process(verified)
+            } catch {
+                TNLog.warn("[Consumable] Paid for \(productId), but your server did not credit it yet (\(error.localizedDescription)); it will be retried.")
+                throw ConsumableError.creditDelayed(error)
+            }
             return consumable.reward
 
         case .userCancelled:
@@ -544,6 +595,51 @@ public final class TNConsumableManager: ObservableObject {
         return committed
     }
 
+    // MARK: - Server-Verified Crediting (Cộng qua server)
+
+    /// Asks your backend to verify a consumable purchase and credit it. Return the user's new
+    /// balance for that currency as your server holds it, or `nil` to have the reward added to
+    /// the local balance. Throw when it was not credited.
+    /// (Yêu cầu backend xác minh một giao dịch consumable và cộng cho user. Trả về số dư mới của loại
+    /// tiền đó theo server, hoặc `nil` để cộng phần thưởng vào số dư cục bộ. Throw khi chưa cộng được.)
+    public typealias CreditHandler = @MainActor (_ credit: TNConsumableCredit) async throws -> Int?
+
+    /// Routes every consumable purchase through your server before it is credited and finished —
+    /// the counterpart of `configureSpendHandler(_:)` for the earning side.
+    /// (Cho mọi giao dịch consumable đi qua server của bạn trước khi được cộng và hoàn tất — phần đối
+    /// ứng của `configureSpendHandler(_:)` ở chiều cộng tiền.)
+    ///
+    /// Apple sends your server no notification when a consumable is bought, so this is the only
+    /// way it learns of one. Verify `credit.transaction.jwsRepresentation`, credit the user once per
+    /// `credit.transaction.id`, and return the new balance. When the handler throws, the purchase
+    /// stays unfinished: `purchaseAsync` throws `.creditDelayed`, nothing is added locally, and the
+    /// transaction is credited on the next launch or on `retryPendingCredits()` — the payment is
+    /// never lost. Call it right after `configure(products:)`.
+    /// (Apple không gửi thông báo nào cho server khi có người mua consumable, nên đây là cách duy nhất
+    /// server biết. Xác minh `credit.transaction.jwsRepresentation`, cộng cho user đúng một lần theo
+    /// `credit.transaction.id`, rồi trả về số dư mới. Khi handler throw, giao dịch được giữ dở dang:
+    /// `purchaseAsync` throw `.creditDelayed`, không cộng gì cục bộ, và giao dịch được cộng ở lần mở app
+    /// sau hoặc khi gọi `retryPendingCredits()` — tiền của user không bao giờ mất. Gọi ngay sau
+    /// `configure(products:)`.)
+    ///
+    /// ```swift
+    /// TNConsumableManager.shared.configureCreditHandler { credit in
+    ///     try await api.creditPurchase(jws: credit.transaction.jwsRepresentation)  // returns the new balance
+    /// }
+    /// ```
+    @MainActor
+    public func configureCreditHandler(_ handler: @escaping CreditHandler) {
+        creditHandler = handler
+        TNLog.info("[Consumable] A server credit handler was installed.")
+    }
+
+    /// Credits every purchase your server has not taken yet, e.g. once the network is back.
+    /// (Cộng mọi giao dịch server chưa nhận, ví dụ khi có mạng trở lại.)
+    @MainActor
+    public func retryPendingCredits() async {
+        await recoverUnfinishedTransactions()
+    }
+
     // MARK: - Helpers
 
     /// Every product passed to `configure(products:)`, in the order given.
@@ -590,6 +686,9 @@ public final class TNConsumableManager: ObservableObject {
         case verificationFailed
         case userCancelled
         case purchasePending
+        /// Paid, but your credit handler has not credited it yet; it is retried automatically.
+        /// (Đã thanh toán nhưng credit handler chưa cộng; sẽ tự thử lại.)
+        case creditDelayed(Error)
         case unknown
 
         public var errorDescription: String? {
@@ -609,6 +708,9 @@ public final class TNConsumableManager: ObservableObject {
             case .purchasePending:
                 // (Giao dịch đang chờ phê duyệt.)
                 return NSLocalizedString("Your purchase is waiting for approval. You'll get access as soon as it's approved.", comment: "")
+            case .creditDelayed:
+                // (Đã thanh toán. Vật phẩm sẽ được cộng ngay khi kết nối lại được.)
+                return NSLocalizedString("Your payment went through. The items will be added as soon as we can reach the server.", comment: "")
             case .unknown:
                 // (Đã xảy ra lỗi không xác định.)
                 return NSLocalizedString("Something went wrong with your purchase. Please try again.", comment: "")

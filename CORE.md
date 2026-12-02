@@ -178,20 +178,22 @@ thứ **không thể** làm chỉ với Apple. Không có cách lách.)
 
 | What you lose | Why | What to do if you need it |
 |---|---|---|
-| **Cross-platform entitlements** (Quyền lợi đa nền tảng) | StoreKit only knows Apple transactions. An Android or web purchase is invisible here. | Your own backend, or keep RevenueCat. |
+| **Cross-platform entitlements** (Quyền lợi đa nền tảng) | StoreKit only knows Apple transactions. An Android or web purchase is invisible here. | `configureServerEntitlements(_:)` → your server answers what it grants; it is added to Apple's. Or keep RevenueCat. |
 | **Dashboard offerings** (Offerings trên dashboard) | There is no dashboard. Offerings live in code. | `updateOfferings(_:current:)` + your remote config. |
 | **Automatic promotional offers** (Promotional offer tự động) | Apple requires a signature from your `.p8` Subscription Key. That private key must **never** ship in the app. | `configurePromotionalOfferSigner(_:)` → your server signs. Introductory offers and offer codes need **nothing**. |
 | **Server-side virtual currency** (Virtual currency phía server) | No Apple API equivalent exists. | Local balances (Keychain), or `configureSpendHandler(_:)` → your server. |
 | **Analytics / cohorts / charts** | No backend is collecting anything. | App Store Connect, or your own analytics. |
-| **Device-portable consumable balances** (Số dư consumable theo máy) | Balances live on the device, not on the user's account. | Keep the authoritative balance on your server. |
-| **Subscription event webhooks** (Webhook sự kiện subscription) | There is no intermediary server. | App Store Server Notifications V2 (straight from Apple) + `attachAppAccountToken: true` to attribute a transaction to a user. |
+| **Device-portable consumable balances** (Số dư consumable theo máy) | Balances live on the device, not on the user's account. | `TNConsumableManager.shared.configureCreditHandler(_:)` → your server credits each purchase and returns the real balance. |
+| **Subscription event webhooks** (Webhook sự kiện subscription) | There is no intermediary server. | App Store Server Notifications V2 (straight from Apple) + `TNIdentity.setAppAccountToken(_:)` (or `attachAppAccountToken: true`) to attribute a transaction to a user. |
+| **Server-side receipt validation** (Xác thực receipt phía server) | Nothing sends the purchase anywhere. | `configureTransactionHandler(_:)` → every purchase, with its JWS, reaches your server before it is finished. |
 
-Those last two rows are a good option if you already have a backend: Apple posts the webhooks
-directly, and `appAccountToken` (taken from the Keychain `clientId`) tells your backend whose
-transaction it is — covering most of what RevenueCat does, without RevenueCat. (Hai dòng cuối
-là lựa chọn tốt nếu bạn đã có backend: Apple gửi webhook trực tiếp, và `appAccountToken` cho
-backend biết giao dịch thuộc về ai — làm được gần hết việc RevenueCat làm, mà không cần
-RevenueCat.)
+If you already have a backend, the hooks in [README §7.1](README.md#71-your-own-server-server-riêng)
+cover most of what RevenueCat does, without RevenueCat. Apple posts the webhooks directly, and
+`appAccountToken` tells your backend whose transaction it is: your own user ID with
+`setAppAccountToken(_:)`, or the Keychain `clientId`. (Nếu đã có backend, các hook ở
+[README §7.1](README.md#71-your-own-server-server-riêng) làm được gần hết việc RevenueCat làm, mà
+không cần RevenueCat. Apple gửi webhook trực tiếp, và `appAccountToken` cho backend biết giao dịch
+thuộc về ai: ID user của bạn qua `setAppAccountToken(_:)`, hoặc `clientId` trong Keychain.)
 
 ---
 
@@ -281,7 +283,7 @@ common API as the other two engines.
 ký offer, thông báo lỗi, identity header, ngưỡng log — cộng thêm test contract
 (`TNEngineContractTests`), chứng minh Core có cùng cấu hình và API chung với hai engine kia.)
 
-### Integration tests — 61 tests, 3 suites (Xcode host app)
+### Integration tests — 74 tests, 4 suites (Xcode host app)
 
 ```bash
 cd IntegrationTests && xcodegen generate
@@ -294,12 +296,17 @@ cd IntegrationTests && xcodebuild test -project TNCoreIntegration.xcodeproj -sch
 Real purchases against `SKTestSession` and `Resources/TNCoreTests.storekit`: products and
 offerings, package-type inference, per-month price and savings maths, intro-offer eligibility
 across a subscription group, purchase, lifetime-beats-subscription, lapse, refund, restore,
-external transactions via `Transaction.updates`, the warm-start cache, and the consumable
-ledger including server-authoritative spending.
+external transactions via `Transaction.updates`, the warm-start cache, the consumable
+ledger including server-authoritative spending, and the server hooks: transaction handler with
+retry, server grants (offline, relaunch, never revoking Apple's), custom `appAccountToken`, and
+server-credited consumables that are never lost or credited twice.
 (Giao dịch thật trên `SKTestSession` và `Resources/TNCoreTests.storekit`: sản phẩm và offering,
 suy luận loại gói, tính giá theo tháng và % tiết kiệm, điều kiện ưu đãi người mới theo
 subscription group, mua, lifetime thắng subscription, hết hạn, hoàn tiền, phục hồi, giao dịch
-từ bên ngoài qua `Transaction.updates`, warm-start cache, và sổ consumable kèm tiêu qua server.)
+từ bên ngoài qua `Transaction.updates`, warm-start cache, sổ consumable kèm tiêu qua server, và
+các hook server: transaction handler có thử lại, quyền lợi do server cấp (offline, mở lại app, không
+bao giờ lấy mất quyền của Apple), `appAccountToken` riêng, và consumable do server cộng — không bao
+giờ mất, không bao giờ cộng hai lần.)
 
 **Why a host app is required.** StoreKit will not serve products to a SwiftPM test runner:
 `SKTestSession` loads the configuration file fine, but `Product.products(for:)` comes back
@@ -354,6 +361,16 @@ Both were invisible to unit tests, and both only hurt paying customers.
   (**Hết hạn và thu hồi lan truyền bất đồng bộ**, nên assertion sau đó dùng
   `waitUntilResolved(_:_:_:)` để poll thay vì đọc một lần. Assert ngay lập tức khiến các test
   đó pass/fail tuỳ thời điểm.)
+- **A `finish()` right after `purchase()` can be dropped** once an earlier `SKTestSession` ran
+  in the same test process: Core calls it, yet the transaction stays in `Transaction.unfinished`,
+  while the same call a moment later sticks. In production that only means StoreKit hands the
+  transaction back and it is finished on the next pending pass, so tests check the state after
+  `retryPendingTransactions()`.
+  (**`finish()` gọi ngay sau `purchase()` có thể bị bỏ qua** khi trong cùng process test đã có
+  một `SKTestSession` trước đó: Core có gọi, nhưng giao dịch vẫn nằm trong
+  `Transaction.unfinished`, còn gọi lại một lúc sau thì ăn. Trên production, việc này chỉ khiến
+  StoreKit trả lại giao dịch và nó được hoàn tất ở lượt xử lý kế tiếp, nên test kiểm tra trạng
+  thái sau `retryPendingTransactions()`.)
 - **Still not covered:** `willRenew == false` while a subscription is still active, billing
   retry and the grace period. `SKTestSession` can drive these via
   `disableAutoRenewForTransaction(identifier:)`, `shouldEnterBillingRetryOnRenewal` and

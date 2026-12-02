@@ -51,11 +51,19 @@ package enum TNEntitlementCache {
 
     /// The cached entitlements that have not expired yet. (Các quyền lợi trong cache chưa hết hạn.)
     package static func unexpired(key: String, now: Date = Date()) -> Set<String> {
-        guard let raw = UserDefaults.standard.dictionary(forKey: key) else { return [] }
-        var stillValid: Set<String> = []
+        Set(unexpiredExpiries(key: key, now: now).keys)
+    }
+
+    /// The cached entitlements that have not expired yet, with their expiry (`nil`: never).
+    /// (Các quyền lợi trong cache chưa hết hạn, kèm hạn — `nil`: không bao giờ hết.)
+    package static func unexpiredExpiries(key: String, now: Date = Date()) -> [String: Date?] {
+        guard let raw = UserDefaults.standard.dictionary(forKey: key) else { return [:] }
+        var stillValid: [String: Date?] = [:]
         for (id, value) in raw {
             guard let timestamp = value as? Double else { continue }
-            if Date(timeIntervalSince1970: timestamp) > now { stillValid.insert(id) }
+            let expiry = Date(timeIntervalSince1970: timestamp)
+            guard expiry > now else { continue }
+            stillValid[id] = expiry == .distantFuture ? nil : expiry
         }
         return stillValid
     }

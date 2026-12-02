@@ -124,9 +124,9 @@ dùng những gì trong bảng này thì đổi engine chỉ cần đổi `impor
 | Status (Trạng thái) | `isPremium`, `activeEntitlements`, `entitlementState`, `hasEntitlement(_:)`, `productIDs(for:)`, `currentPlanProductID`, `currentPlanDisplayName`, `currentProductID(for:)`, `entitlementError` |
 | Loading & actions (Tải & thao tác) | `checkSubscriptionStatus()`, `resolveEntitlement()`, `fetchOfferings(offeringIdentifier:)`, `loadOfferings(offeringIdentifier:)`, `isLoadingOfferings`, `offeringsError`, `isPurchasing`, `restorePurchases(completion:)`, `restorePurchasesAsync()`, `presentOfferCodeRedemption()` |
 | Paywall | `DefaultPaywallConfig`, `TNPaywallText`, `TNDefaultPaywallView`, `TNSubscription.presentDefaultPaywall(from:config:)`, `TNSubscription.presentPaywall(from:content:)` |
-| Consumables | `TNConsumableProduct`, `TNConsumableManager.configure(products:)`, `loadProducts()`, `purchaseAsync(productId:)`, `balance(for:)`, `canAfford(_:currency:)`, `addBalance(_:for:)`, `deductBalance(_:for:)`, `setBalance(_:for:)`, `configuredProducts`, `currencies` |
+| Consumables | `TNConsumableProduct`, `TNConsumableManager.configure(products:)`, `loadProducts()`, `purchaseAsync(productId:)`, `balance(for:)`, `canAfford(_:currency:)`, `addBalance(_:for:)`, `deductBalance(_:for:)`, `setBalance(_:for:)`, `configuredProducts`, `currencies`, `configureCreditHandler(_:)`, `retryPendingCredits()` |
 | Consumable store (Cửa hàng consumable) | `DefaultConsumableStoreConfig`, `TNConsumableStoreText`, `TNConsumableStoreView`, `TNConsumableManager.shared.presentDefaultStore(from:config:)` |
-| Identity & logs (Danh tính & log) | `TNSubscription.clientId`, `deviceId`, `identityHeaders(userId:)`, `displayName(forProductID:)`, `logLevel`, `logHandler` |
+| Identity & logs (Danh tính & log) | `TNSubscription.clientId`, `deviceId`, `identityHeaders(userId:)`, `displayName(forProductID:)`, `logLevel`, `logHandler`, `TNIdentity.setAppAccountToken(_:)`, `TNIdentity.customAppAccountToken` |
 
 **Different between engines.** (Khác nhau giữa các engine.)
 
@@ -163,6 +163,8 @@ nhưng mỗi bên có thuộc tính riêng và test contract không bao phủ ph
 | `currentOfferingMetadata` | — | ✅ | ✅ | ✅ |
 | `updateOfferings(_:current:)` | — | ✅ | — | ✅ |
 | `configurePromotionalOfferSigner(_:)` | — | ✅ | — | — |
+| `configureTransactionHandler(_:)`, `retryPendingTransactions()`, `configureServerEntitlements(_:)`, `serverGrantedEntitlements` — [§7.1](#71-your-own-server-server-riêng) | — | ✅ | — | — |
+| `TNIdentity.setAppAccountToken(_:)` attached to subscription purchases (gắn vào giao dịch subscription) | — | ✅ | ✅ | — |
 | `identify(_:)`, `logout()` | — | — | ✅ | ✅ |
 | `logPaywallShown()`, `offer(for:)`, `waitUntilAdaptyActivated()` | — | — | ✅ | — |
 | Server-authoritative spending (Tiêu qua server) | on `TNInAppCurrencyManager` | on `TNConsumableManager` | on `TNConsumableManager` | on `TNConsumableManager` |
@@ -260,6 +262,7 @@ dịch của nhau, hai cache cãi nhau xem ai là premium.)
 | A coin/gem shop screen (Màn hình cửa hàng coin) | `TNConsumableStoreView(config:)`, `.shared.presentDefaultStore(from:config:)`, styled by `DefaultConsumableStoreConfig` | A shop view, pack cards, "best value" maths |
 | RevenueCat virtual currencies | `TNInAppCurrencyManager` (RevenueCat engine only, §6) | Calls to `Purchases.shared.virtualCurrencies()` |
 | A stable user/device ID for your backend (ID cho backend) | `TNSubscription.clientId`, `identityHeaders(userId:)`, `request.applyingTNIdentityHeaders()` | A `KeychainHelper`, a UUID stored in `UserDefaults` |
+| Your own server: user ID on purchases, JWS, web/Android grants, coin crediting (Server riêng) | `TNIdentity.setAppAccountToken(_:)`, `configureTransactionHandler(_:)`, `configureServerEntitlements(_:)` (Core), `TNConsumableManager.shared.configureCreditHandler(_:)` — §7.1 | `Transaction.updates` loops, `appAccountToken` purchase options, a local "web premium" flag |
 | Log in / out a user (Đăng nhập, đăng xuất) | `identify(_:)`, `logout()` (Adapty, Qonversion); `customerUserId` in `TNSubscriptionConfig` (RevenueCat) | Direct vendor SDK identity calls |
 | Logs (Log) | `TNSubscription.logLevel`, `TNSubscription.logHandler` | `print` statements around purchases |
 | Validate the API key (Kiểm tra API key) | Nothing — `configure` checks it and logs what is wrong | Prefix checks |
@@ -1176,6 +1179,8 @@ này từ package: hãy thêm tay vào catalog.)
 | `.purchaseFailedTitle` | `Purchase Failed` |
 | `.purchasePendingTitle` | `Waiting for Approval` |
 | `.purchasePendingMessage` | `Your purchase needs to be approved before it can complete. Your balance updates automatically once it is.` |
+| `.creditDelayedTitle` | `Payment received` |
+| `.creditDelayedMessage` | `Your payment went through. The items will be added as soon as we can reach the server.` |
 | `.privacyPolicy` | `Privacy Policy` |
 | `.termsOfUse` | `Terms of Use` |
 | `.legalDisclaimer` | `Payment will be charged to your Apple ID. Items are used up as you spend them and cannot be restored.` |
@@ -1508,6 +1513,121 @@ request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 // One-line helper (Gắn nhanh chỉ với 1 dòng)
 request.applyTNIdentityHeaders(userId: currentUserId)
 ```
+
+### 7.1. Your own server (Server riêng)
+
+Four hooks connect the package to a backend you run. Each is optional, and the app works the
+same without them. (Bốn hook nối package với backend của bạn. Hook nào cũng tuỳ chọn, và app vẫn
+chạy như cũ khi không dùng.)
+
+| Hook | Engines | What it does (Làm gì) |
+|---|---|---|
+| `TNIdentity.setAppAccountToken(_:)` | subscriptions: Core, Adapty; coins: all four (subscription: Core, Adapty; coin: cả bốn) | Puts **your** user ID on every purchase, so App Store Server Notifications and your credit handler know the account. (Gắn ID user **của bạn** vào mọi giao dịch, để App Store Server Notifications và credit handler biết đúng tài khoản.) |
+| `configureTransactionHandler(_:)` | Core | Sends each subscription and lifetime purchase, with its signed JWS, to your server before it is finished. (Gửi từng giao dịch subscription và mua vĩnh viễn, kèm JWS đã ký, lên server trước khi hoàn tất.) |
+| `configureServerEntitlements(_:)` | Core | Unlocks what your server grants: Android and web purchases, support grants, gifts. (Mở khoá những gì server cấp: mua trên Android, web, cấp tay khi hỗ trợ, quà tặng.) |
+| `TNConsumableManager.shared.configureCreditHandler(_:)` | all four (cả bốn) | Credits coins through your server, which keeps the real balance. (Cộng coin qua server, nơi giữ số dư thật.) |
+
+RevenueCat, Adapty and Qonversion already have a server that validates receipts and posts webhooks.
+For those engines, use the vendor's webhooks and user IDs (`identify(_:)` / `customerUserId`); the
+three Core-only hooks would only duplicate them. (RevenueCat, Adapty và Qonversion đã có server xác
+thực receipt và gửi webhook. Với các engine đó, dùng webhook và user ID của nhà cung cấp
+(`identify(_:)` / `customerUserId`); ba hook chỉ có ở Core sẽ chỉ làm trùng việc.)
+
+**1. Your user ID on every purchase (ID user của bạn trên mọi giao dịch).** Set it when the user logs
+in, and clear it when they log out. It is kept across launches. Without it, `attachAppAccountToken: true`
+attaches the install's `clientId` instead. (Đặt khi user đăng nhập, xoá khi đăng xuất. Giá trị được
+giữ qua các lần mở app. Nếu không đặt, `attachAppAccountToken: true` gắn `clientId` của lượt cài
+đặt.)
+
+```swift
+TNIdentity.setAppAccountToken(user.accountUUID)  // login (đăng nhập)
+TNIdentity.setAppAccountToken(nil)               // logout (đăng xuất)
+```
+
+Setting a token turns attaching on; `attachAppAccountToken` is not needed. When you sign
+promotional offers with `configurePromotionalOfferSigner(_:)`, the `applicationUsername` you
+receive is this token, lowercased. Sign it as is. (Đặt token là đã bật việc gắn; không cần
+`attachAppAccountToken`. Khi ký promotional offer bằng `configurePromotionalOfferSigner(_:)`,
+`applicationUsername` bạn nhận được chính là token này, viết thường. Ký nguyên giá trị đó.)
+
+**2. Every purchase reaches your server (Mọi giao dịch đều tới server).** Call this right after
+`configure(config:)`. (Gọi ngay sau `configure(config:)`.)
+
+```swift
+TNSubscription.shared.configureTransactionHandler { transaction in
+    // transaction.jwsRepresentation — verify it with the App Store Server Library
+    // (xác minh bằng App Store Server Library)
+    // transaction.source — .purchase, .update (renewal, other device) or .unfinished (a retry)
+    try await api.registerPurchase(jws: transaction.jwsRepresentation)
+}
+```
+
+- Throwing keeps the user unlocked, because Apple already verified the purchase. The transaction
+  stays unfinished, and it comes back on the next launch or when you call
+  `retryPendingTransactions()`. (Throw thì user vẫn được mở khoá, vì Apple đã xác minh giao dịch.
+  Giao dịch được giữ dở dang và quay lại ở lần mở app sau hoặc khi gọi `retryPendingTransactions()`.)
+- The same transaction can arrive more than once. Deduplicate on `transaction.id`. (Một giao dịch
+  có thể đến nhiều lần. Chống trùng theo `transaction.id`.)
+- Consumables do not come here. They go to the credit handler (4). (Consumable không đi qua đây, mà
+  qua credit handler (4).)
+
+**3. Entitlements your server grants (Quyền lợi do server cấp).**
+
+```swift
+TNSubscription.shared.configureServerEntitlements {
+    try await api.entitlements().map {
+        TNServerEntitlement(id: $0.id, expirationDate: $0.expiresAt)  // nil = never expires (không hết hạn)
+    }
+}
+```
+
+- Server grants are **added** to Apple's. An empty answer never takes away an App Store purchase.
+  (Quyền lợi từ server được **cộng thêm** vào quyền lợi của Apple. Câu trả lời rỗng không bao giờ lấy
+  mất giao dịch App Store.)
+- Throw when the server cannot be reached. The last answer is kept until it expires, so a web
+  subscriber stays unlocked offline. (Throw khi không gọi được server. Câu trả lời gần nhất được giữ
+  tới khi hết hạn, nên user mua trên web vẫn được mở khoá khi offline.)
+- The answer is in the warm-start cache, so it is unlocked at launch, with no paywall flash.
+  (Câu trả lời nằm trong warm-start cache, nên mở app là đã mở khoá, paywall không bị chớp.)
+- `serverGrantedEntitlements` lists what the server granted. `entitlementInfo(for:)` is `nil` for
+  those, because no Apple transaction describes them. (`serverGrantedEntitlements` liệt kê những gì
+  server cấp. `entitlementInfo(for:)` trả `nil` cho các quyền này, vì không có giao dịch Apple nào mô
+  tả chúng.)
+- The provider runs on every status check. Call `checkSubscriptionStatus()` after the user logs in
+  or buys on the web. (Provider chạy ở mỗi lần kiểm tra trạng thái. Gọi `checkSubscriptionStatus()`
+  sau khi user đăng nhập hoặc mua trên web.)
+
+**4. Coins credited by your server (Coin do server cộng).** Apple sends your server nothing when a
+consumable is bought, so this hook is how it finds out. (Apple không gửi gì cho server khi có người
+mua consumable, nên hook này là cách server biết.)
+
+```swift
+TNConsumableManager.shared.configureCreditHandler { credit in
+    // credit.product.reward, credit.product.currency, credit.transaction.jwsRepresentation
+    let balance = try await api.creditCoins(jws: credit.transaction.jwsRepresentation)
+    return balance  // shown as the user's balance; return nil to add the reward locally
+                    // (hiển thị làm số dư; trả nil để cộng phần thưởng cục bộ)
+}
+```
+
+- Throwing credits nothing locally, and the transaction stays unfinished. `purchaseAsync` throws
+  `ConsumableError.creditDelayed`, and the default store says the payment went through. The credit is
+  retried on the next launch or when you call `retryPendingCredits()`. A payment is never lost or
+  credited twice. (Throw thì không cộng gì cục bộ, và giao dịch được giữ dở dang. `purchaseAsync`
+  throw `ConsumableError.creditDelayed`, cửa hàng mặc định báo đã nhận thanh toán. Lần cộng được thử
+  lại ở lần mở app sau hoặc khi gọi `retryPendingCredits()`. Tiền không bao giờ mất hay bị cộng hai
+  lần.)
+- Credit once per `credit.transaction.id` on the server. (Trên server, chỉ cộng một lần cho mỗi
+  `credit.transaction.id`.)
+- With `setAppAccountToken(_:)` set, `credit.transaction.appAccountToken` is that user's ID, so the
+  server can check the coins go to the right account. (Khi đã đặt `setAppAccountToken(_:)`,
+  `credit.transaction.appAccountToken` là ID của user đó, để server kiểm tra coin vào đúng tài khoản.)
+- Spending through your server is `spendAsync(...)` with `configureSpendHandler(_:)`. (Tiêu qua server
+  dùng `spendAsync(...)` với `configureSpendHandler(_:)`.)
+
+> **Upgrading:** `ConsumableError` has a new case, `.creditDelayed`. A `switch` over it with no
+> `default` must add it. (**Khi nâng cấp:** `ConsumableError` có case mới là `.creditDelayed`. `switch`
+> không có `default` phải thêm case này.)
 
 ---
 
@@ -1850,6 +1970,8 @@ Initializer cho một quyền lợi nhận `entitlementId:` (mặc định `"Pre
 | `addBalance(_:for:)` | Add to balance (Cộng vào số dư) |
 | `deductBalance(_:for:) → Bool` | Deduct from balance, returns false if insufficient (Trừ số dư, trả false nếu không đủ) |
 | `setBalance(_:for:)` | Set balance to exact value, for server sync (Đặt số dư chính xác, dùng khi sync server) |
+| `configureCreditHandler(_:)` | Credit purchases through your server, §7.1 (Cộng giao dịch qua server, §7.1) |
+| `retryPendingCredits()` | Retry the credits your server has not taken (Thử lại các lần cộng server chưa nhận) |
 | `canAfford(_:currency:) → Bool` | Check if user can afford amount (Kiểm tra user có đủ số dư) |
 | `consumableProduct(for:)` | Get configured product by ID (Lấy sản phẩm đã config theo ID) |
 | `products(for:)` | Get all products for a currency (Lấy tất cả sản phẩm cho loại tiền) |

@@ -194,6 +194,14 @@ final class TNEngineContractTests: XCTestCase {
         let _: [String] = coins.currencies
         let _ = TNConsumableStoreView(config: DefaultConsumableStoreConfig(currency: "coins").themed(like: DefaultPaywallConfig()))
         coins.presentDefaultStore(from: UIViewController(), config: DefaultConsumableStoreConfig())
+        coins.configureCreditHandler { (credit: TNConsumableCredit) in
+            let _: String = credit.transaction.jwsRepresentation
+            let _: Int = credit.product.reward
+            return nil
+        }
+        await coins.retryPendingCredits()
+        TNIdentity.setAppAccountToken(UUID())
+        let _: UUID? = TNIdentity.customAppAccountToken
     }
 
     /// Settings this engine cannot honour are reported, never silently dropped.

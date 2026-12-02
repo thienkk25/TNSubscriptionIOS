@@ -113,6 +113,69 @@ final class TNIdentityTests: XCTestCase {
     }
 }
 
+// MARK: - Custom appAccountToken
+
+final class TNAppAccountTokenTests: XCTestCase {
+
+    override func tearDown() {
+        TNIdentity.setAppAccountToken(nil)
+        super.tearDown()
+    }
+
+    func testWithoutACustomTokenTheClientIdIsUsed() {
+        TNIdentity.setAppAccountToken(nil)
+        XCTAssertNil(TNIdentity.customAppAccountToken)
+        XCTAssertEqual(TNIdentity.appAccountToken, UUID(uuidString: TNIdentity.clientId))
+    }
+
+    func testACustomTokenWinsAndIsRemembered() {
+        let account = UUID()
+        TNIdentity.setAppAccountToken(account)
+        XCTAssertEqual(TNIdentity.customAppAccountToken, account)
+        XCTAssertEqual(TNIdentity.appAccountToken, account)
+    }
+
+    func testClearingGoesBackToTheClientId() {
+        TNIdentity.setAppAccountToken(UUID())
+        TNIdentity.setAppAccountToken(nil)
+        XCTAssertEqual(TNIdentity.appAccountToken, UUID(uuidString: TNIdentity.clientId))
+    }
+
+    func testWhatIsAttachedToAPurchase() {
+        TNIdentity.setAppAccountToken(nil)
+        XCTAssertNil(TNIdentity.tokenToAttach(attachClientId: false), "Nothing is attached unless the app opts in.")
+        XCTAssertEqual(TNIdentity.tokenToAttach(attachClientId: true), UUID(uuidString: TNIdentity.clientId))
+
+        let account = UUID()
+        TNIdentity.setAppAccountToken(account)
+        XCTAssertEqual(TNIdentity.tokenToAttach(attachClientId: false), account, "Setting a token is the opt-in.")
+        XCTAssertEqual(TNIdentity.tokenToAttach(attachClientId: true), account)
+    }
+}
+
+// MARK: - Expiry Cache
+
+final class TNEntitlementCacheExpiryTests: XCTestCase {
+
+    private let key = "tn_test_expiry_cache"
+
+    override func tearDown() {
+        TNEntitlementCache.clear(key: key)
+        super.tearDown()
+    }
+
+    func testExpiriesRoundTripAndLifetimeStaysNil() {
+        let later = Date().addingTimeInterval(3600)
+        TNEntitlementCache.store(["Pro": later, "Lifetime": nil, "Old": Date().addingTimeInterval(-60)], key: key)
+
+        let read = TNEntitlementCache.unexpiredExpiries(key: key)
+
+        XCTAssertEqual(Set(read.keys), ["Pro", "Lifetime"], "The expired entry is dropped.")
+        XCTAssertEqual(read["Lifetime"] ?? Date(), nil, "A lifetime entry reads back as nil, not as distantFuture.")
+        XCTAssertEqual((read["Pro"] ?? nil)?.timeIntervalSince1970 ?? 0, later.timeIntervalSince1970, accuracy: 0.001)
+    }
+}
+
 // MARK: - Log Level
 
 final class TNLogLevelTests: XCTestCase {

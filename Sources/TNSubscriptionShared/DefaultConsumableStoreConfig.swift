@@ -302,6 +302,10 @@ public enum TNConsumableStoreText: String, CaseIterable, Hashable, Sendable {
     case purchasePendingTitle
     /// "Your purchase needs to be approved before it can complete. Your balance updates automatically once it is."
     case purchasePendingMessage
+    /// "Payment received"
+    case creditDelayedTitle
+    /// "Your payment went through. The items will be added as soon as we can reach the server."
+    case creditDelayedMessage
     /// "Privacy Policy"
     case privacyPolicy
     /// "Terms of Use"
@@ -328,6 +332,8 @@ public enum TNConsumableStoreText: String, CaseIterable, Hashable, Sendable {
         case .purchaseFailedTitle: return NSLocalizedString("Purchase Failed", comment: "")
         case .purchasePendingTitle: return NSLocalizedString("Waiting for Approval", comment: "")
         case .purchasePendingMessage: return NSLocalizedString("Your purchase needs to be approved before it can complete. Your balance updates automatically once it is.", comment: "")
+        case .creditDelayedTitle: return NSLocalizedString("Payment received", comment: "")
+        case .creditDelayedMessage: return NSLocalizedString("Your payment went through. The items will be added as soon as we can reach the server.", comment: "")
         case .privacyPolicy: return NSLocalizedString("Privacy Policy", comment: "")
         case .termsOfUse: return NSLocalizedString("Terms of Use", comment: "")
         case .legalDisclaimer: return NSLocalizedString("Payment will be charged to your Apple ID. Items are used up as you spend them and cannot be restored.", comment: "")

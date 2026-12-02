@@ -126,11 +126,13 @@ private struct TNConsumableStoreScreen: View {
     private enum StoreAlert: Identifiable {
         case failed(String)
         case pending
+        case creditDelayed
 
         var id: String {
             switch self {
             case .failed(let message): return "failed-\(message)"
             case .pending: return "pending"
+            case .creditDelayed: return "creditDelayed"
             }
         }
     }
@@ -225,6 +227,12 @@ private struct TNConsumableStoreScreen: View {
                 return Alert(
                     title: Text(config.text(.purchasePendingTitle)),
                     message: Text(config.text(.purchasePendingMessage)),
+                    dismissButton: .default(Text(config.text(.ok)))
+                )
+            case .creditDelayed:
+                return Alert(
+                    title: Text(config.text(.creditDelayedTitle)),
+                    message: Text(config.text(.creditDelayedMessage)),
                     dismissButton: .default(Text(config.text(.ok)))
                 )
             }
@@ -539,6 +547,10 @@ private struct TNConsumableStoreScreen: View {
                 return  // the user's own choice is not an error worth an alert
             } catch TNConsumableManager.ConsumableError.purchasePending {
                 activeAlert = .pending
+            } catch TNConsumableManager.ConsumableError.creditDelayed {
+                // Paid but not credited yet: an error alert would read as "you were charged for
+                // nothing". (Đã trả tiền nhưng chưa được cộng: báo lỗi sẽ khiến user nghĩ mất tiền.)
+                activeAlert = .creditDelayed
             } catch {
                 activeAlert = .failed(error.localizedDescription)
             }

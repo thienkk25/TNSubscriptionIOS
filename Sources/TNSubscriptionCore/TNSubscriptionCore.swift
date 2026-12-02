@@ -137,6 +137,12 @@ public final class TNSubscriptionCore: ObservableObject {
     /// (ID của offering đang nằm trong `availablePackages`.)
     @Published public private(set) var currentOfferingIdentifier: String?
 
+    /// The active entitlements your server grants through `configureServerEntitlements(_:)`.
+    /// They are already part of `activeEntitlements`; this tells you which came from the server.
+    /// (Các quyền lợi đang hoạt động do server của bạn cấp qua `configureServerEntitlements(_:)`.
+    /// Chúng đã nằm trong `activeEntitlements`; thuộc tính này cho biết cái nào đến từ server.)
+    @Published public private(set) var serverGrantedEntitlements: Set<String> = []
+
     // MARK: - Internal State
 
     private let config: TNSubscriptionConfig
@@ -144,8 +150,13 @@ public final class TNSubscriptionCore: ObservableObject {
     private var loadedProducts: [String: Product] = [:]
     private var updatesTask: Task<Void, Never>?
     private var promotionalOfferSigner: TNPromotionalOfferSigner?
+    private var serverEntitlementProvider: TNServerEntitlementProvider?
+    private var transactionHandler: TNTransactionHandler?
 
     private let entitlementCacheKey = "tn_core_cachedEntitlements"
+    /// The server's last answer, kept so an offline launch does not lock a web subscriber.
+    /// (Câu trả lời gần nhất của server, giữ lại để mở app lúc offline không khoá người mua qua web.)
+    private static let serverEntitlementCacheKey = "tn_core_serverEntitlements"
 
     // MARK: - Nonisolated Snapshot
 
@@ -222,6 +233,7 @@ public final class TNSubscriptionCore: ObservableObject {
         shared = nil
         if !preserveCache {
             TNEntitlementCache.clear(key: "tn_core_cachedEntitlements")
+            TNEntitlementCache.clear(key: serverEntitlementCacheKey)
         }
         TNEntitlementSnapshot.shared.update(isPremium: false, active: [])
     }
@@ -442,15 +454,25 @@ public final class TNSubscriptionCore: ObservableObject {
         }
 
         let info = await buildCustomerInfo()
-        let active = info.entitlements.activeIdentifiers
+        let storeKitActive = info.entitlements.activeIdentifiers
+        // Asked before anything is published: publishing StoreKit's "locked" first would flash
+        // the paywall at a web subscriber before the server's answer unlocks them.
+        let serverGrants = await currentServerGrants()
+        let serverActive = Set(serverGrants.keys)
+        let active = storeKitActive.union(serverActive)
         let hasPremium = !active.isEmpty
 
         entitlementError = nil
-        persistEntitlementCache(from: info)
+        persistEntitlementCache(from: info, serverGrants: serverGrants)
+        serverGrantedEntitlements = serverActive
 
-        if hasPremium {
-            TNLog.info("Unlocked via StoreKit 2: \(active.sorted())")
-        } else {
+        if !storeKitActive.isEmpty {
+            TNLog.info("Unlocked via StoreKit 2: \(storeKitActive.sorted())")
+        }
+        if !serverActive.subtracting(storeKitActive).isEmpty {
+            TNLog.info("Unlocked by your server: \(serverActive.subtracting(storeKitActive).sorted())")
+        }
+        if !hasPremium {
             logNoEntitlementDiagnostics(info: info)
         }
 
@@ -631,8 +653,9 @@ public final class TNSubscriptionCore: ObservableObject {
         TNLog.debug("Warm start unlocked \(stillValid.sorted()) from cache, pending verification.")
     }
 
-    private func persistEntitlementCache(from info: TNCustomerInfo) {
-        TNEntitlementCache.store(info.entitlements.active.mapValues(\.expirationDate), key: entitlementCacheKey)
+    private func persistEntitlementCache(from info: TNCustomerInfo, serverGrants: [String: Date?]) {
+        let storeKit = info.entitlements.active.mapValues(\.expirationDate)
+        TNEntitlementCache.store(TNServerGrantRules.merge(storeKit, serverGrants), key: entitlementCacheKey)
     }
 
     // MARK: - State Application
@@ -944,8 +967,9 @@ public final class TNSubscriptionCore: ObservableObject {
         let productID = package.productIdentifier
         var options: Set<Product.PurchaseOption> = []
 
-        if config.attachAppAccountToken, let token = TNIdentity.appAccountToken {
-            options.insert(.appAccountToken(token))
+        let accountToken = TNIdentity.tokenToAttach(attachClientId: config.attachAppAccountToken)
+        if let accountToken {
+            options.insert(.appAccountToken(accountToken))
         }
 
         if let offer {
@@ -965,7 +989,11 @@ public final class TNSubscriptionCore: ObservableObject {
                 bundleIdentifier: Bundle.main.bundleIdentifier ?? "",
                 productIdentifier: productID,
                 offerIdentifier: offerID,
-                applicationUsername: TNIdentity.clientId
+                // Apple checks this against the purchase's appAccountToken, so a custom token must
+                // be signed as itself, lowercased. (Apple so khớp với appAccountToken của giao
+                // dịch, nên token riêng phải được ký đúng nó, chữ thường.)
+                applicationUsername: TNIdentity.customAppAccountToken.map { $0.uuidString.lowercased() }
+                    ?? TNIdentity.clientId
             )
 
             let signature: TNPromotionalOfferSignature
@@ -1002,7 +1030,12 @@ public final class TNSubscriptionCore: ObservableObject {
         switch result {
         case .success(let verification):
             let transaction = try verified(verification, context: "purchase of \(productID)")
-            await transaction.finish()
+            let delivered = await deliverToServer(TNVerifiedTransaction(
+                transaction: transaction, jwsRepresentation: verification.jwsRepresentation, source: .purchase
+            ))
+            // Apple has verified it, so the user is unlocked either way. Leaving it unfinished
+            // when your server failed is what makes StoreKit hand it back for another try.
+            if delivered { await transaction.finish() }
             await resolveEntitlement()
             TNLog.info("Purchase of \(productID) succeeded. active=\(activeEntitlements.sorted())")
             return customerInfo ?? TNCustomerInfo()
@@ -1077,6 +1110,114 @@ public final class TNSubscriptionCore: ObservableObject {
         return isPremium
     }
 
+    // MARK: - Your Server (Server của bạn)
+
+    /// Lets your server grant entitlements StoreKit cannot see: a purchase on Android or the web,
+    /// a support grant, a gift. They are added to Apple's, never in place of them.
+    /// (Cho server của bạn cấp những quyền lợi StoreKit không thấy: mua trên Android hay web, cấp tay
+    /// khi hỗ trợ, quà tặng. Chúng được cộng thêm vào quyền lợi từ Apple, không bao giờ thay thế.)
+    ///
+    /// The provider is asked on every `resolveEntitlement()` — at launch, on foreground, after a
+    /// purchase or a restore — and the state is published once both answers are in, so a web
+    /// subscriber never sees the paywall flash. When it throws (offline), the last answer is used
+    /// until it expires. Call it right after `configure(config:)`.
+    /// (Provider được hỏi ở mỗi lần `resolveEntitlement()` — khi mở app, khi quay lại app, sau khi mua
+    /// hay khôi phục — và state chỉ được publish khi đã có cả hai câu trả lời, nên người mua qua web
+    /// không thấy paywall chớp lên. Khi provider throw (offline), câu trả lời gần nhất được dùng cho
+    /// tới khi hết hạn. Gọi ngay sau `configure(config:)`.)
+    ///
+    /// ```swift
+    /// TNSubscriptionCore.shared.configureServerEntitlements {
+    ///     let grants = try await api.entitlements()          // your endpoint (endpoint của bạn)
+    ///     return grants.map { TNServerEntitlement(id: $0.id, expirationDate: $0.expiresAt) }
+    /// }
+    /// ```
+    public func configureServerEntitlements(_ provider: @escaping TNServerEntitlementProvider) {
+        serverEntitlementProvider = provider
+        TNLog.info("A server entitlement provider was installed.")
+        checkSubscriptionStatus()
+    }
+
+    /// Hands every verified subscription and lifetime transaction, with Apple's signed JWS, to your
+    /// server before it is finished — purchases, renewals, Ask to Buy approvals, offer codes,
+    /// refunds and purchases from other devices.
+    /// (Chuyển mọi giao dịch subscription và mua vĩnh viễn đã xác minh, kèm JWS do Apple ký, lên server
+    /// của bạn trước khi hoàn tất — mua, gia hạn, Ask to Buy được duyệt, offer code, hoàn tiền và
+    /// giao dịch từ máy khác.)
+    ///
+    /// Throw when your server did not take it: the transaction stays unfinished and is delivered
+    /// again with `source == .unfinished` at the next launch or on `retryPendingTransactions()`.
+    /// The user is unlocked either way — Apple already verified the purchase. The same transaction
+    /// can arrive more than once, so deduplicate on `id`. Consumables are not delivered here: see
+    /// `TNConsumableManager.configureCreditHandler(_:)`. Call it right after `configure(config:)`,
+    /// so nothing is finished before it is installed.
+    /// (Throw khi server không nhận: giao dịch được giữ dở dang và gửi lại với `source == .unfinished`
+    /// ở lần mở app sau hoặc khi gọi `retryPendingTransactions()`. User vẫn được mở khoá — Apple đã xác
+    /// minh giao dịch. Một giao dịch có thể đến nhiều lần, nên hãy chống trùng theo `id`. Consumable
+    /// không đi qua đây: xem `TNConsumableManager.configureCreditHandler(_:)`. Gọi ngay sau
+    /// `configure(config:)`, để không giao dịch nào bị hoàn tất trước khi handler được gắn.)
+    ///
+    /// ```swift
+    /// TNSubscriptionCore.shared.configureTransactionHandler { transaction in
+    ///     try await api.verify(jws: transaction.jwsRepresentation)
+    /// }
+    /// ```
+    public func configureTransactionHandler(_ handler: @escaping TNTransactionHandler) {
+        transactionHandler = handler
+        TNLog.info("A server transaction handler was installed.")
+    }
+
+    /// Delivers again every transaction your handler did not take, e.g. once the network is back.
+    /// (Gửi lại mọi giao dịch handler của bạn chưa nhận, ví dụ khi có mạng trở lại.)
+    public func retryPendingTransactions() async {
+        await finishPendingTransactions()
+    }
+
+    /// Asks the provider, falling back to its last answer while the server cannot be reached.
+    /// (Hỏi provider, dùng câu trả lời gần nhất khi không gọi được server.)
+    private func currentServerGrants(now: Date = Date()) async -> [String: Date?] {
+        guard let provider = serverEntitlementProvider else { return [:] }
+        do {
+            let grants = TNServerGrantRules.activeExpiries(try await provider(), now: now)
+            let unknown = Set(grants.keys).subtracting(config.allEntitlementIDs)
+            if !unknown.isEmpty {
+                TNLog.warn("Your server granted \(unknown.sorted()), which no TNEntitlement declares; hasEntitlement(_:) still reports them.")
+            }
+            TNEntitlementCache.store(grants, key: Self.serverEntitlementCacheKey)
+            return grants
+        } catch {
+            let cached = TNEntitlementCache.unexpiredExpiries(key: Self.serverEntitlementCacheKey, now: now)
+            TNLog.warn("The server entitlement provider failed (\(error.localizedDescription)); using its last answer \(cached.keys.sorted()).")
+            return cached
+        }
+    }
+
+    /// Hands a subscription or lifetime transaction to your handler. `true` means it may be
+    /// finished now.
+    /// (Chuyển một giao dịch subscription hay mua vĩnh viễn cho handler. `true` nghĩa là có thể hoàn
+    /// tất ngay.)
+    private func deliverToServer(_ verified: TNVerifiedTransaction) async -> Bool {
+        guard let handler = transactionHandler else { return true }
+        switch verified.transaction.productType {
+        case .autoRenewable, .nonConsumable:
+            break
+        default:
+            return true  // consumables go to TNConsumableManager's credit handler
+        }
+        do {
+            try await handler(verified)
+            TNLog.debug("Your server took transaction \(verified.id) (\(verified.source.rawValue)).")
+            return true
+        } catch {
+            TNLog.warn("""
+            Your server did not take transaction \(verified.id) for \(verified.productID) \
+            (\(error.localizedDescription)). It stays unfinished and will be delivered again; the user \
+            keeps access meanwhile.
+            """)
+            return false
+        }
+    }
+
     // MARK: - Transaction Handling
 
     /// Handles a transaction that arrived outside a purchase call we made: a renewal, an
@@ -1092,7 +1233,10 @@ public final class TNSubscriptionCore: ObservableObject {
         TNLog.info("Transaction.updates delivered \(transaction.productID) (\(transaction.productType.rawValue)).")
 
         await resolveEntitlement()
-        await finishIfOurs(transaction)
+        let delivered = await deliverToServer(TNVerifiedTransaction(
+            transaction: transaction, jwsRepresentation: result.jwsRepresentation, source: .update
+        ))
+        if delivered { await finishIfOurs(transaction) }
     }
 
     /// Finishes transactions left unfinished by a previous run — e.g. the app was killed
@@ -1102,8 +1246,9 @@ public final class TNSubscriptionCore: ObservableObject {
     private func finishPendingTransactions() async {
         var count = 0
         for await result in StoreKit.Transaction.unfinished {
-            guard case .verified(let transaction) = result else { continue }
-            if await finishIfOurs(transaction) { count += 1 }
+            guard let verified = TNVerifiedTransaction(result, source: .unfinished) else { continue }
+            guard await deliverToServer(verified) else { continue }
+            if await finishIfOurs(verified.transaction) { count += 1 }
         }
         if count > 0 {
             TNLog.info("Finished \(count) transaction(s) left over from a previous run.")

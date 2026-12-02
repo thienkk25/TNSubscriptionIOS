@@ -194,3 +194,59 @@ final class TNPurchaseErrorTests: XCTestCase {
                        "Cryptographic failure detail belongs in the log, not in a user-facing alert.")
     }
 }
+
+// MARK: - Server Grants
+
+final class TNServerGrantRulesTests: XCTestCase {
+
+    private let now = Date()
+
+    func testOnlyUnexpiredGrantsCount() {
+        let grants = TNServerGrantRules.activeExpiries([
+            TNServerEntitlement(id: "Premium", expirationDate: now.addingTimeInterval(60)),
+            TNServerEntitlement(id: "Sale", expirationDate: now.addingTimeInterval(-60)),
+            TNServerEntitlement(id: "Forever"),
+        ], now: now)
+        XCTAssertEqual(Set(grants.keys), ["Premium", "Forever"])
+    }
+
+    func testTheLongestGrantForAnIDWins() {
+        let soon = now.addingTimeInterval(60)
+        let later = now.addingTimeInterval(3600)
+        let grants = TNServerGrantRules.activeExpiries([
+            TNServerEntitlement(id: "Premium", expirationDate: soon),
+            TNServerEntitlement(id: "Premium", expirationDate: later),
+        ], now: now)
+        XCTAssertEqual(grants["Premium"] ?? nil, later)
+
+        let withLifetime = TNServerGrantRules.activeExpiries([
+            TNServerEntitlement(id: "Premium", expirationDate: later),
+            TNServerEntitlement(id: "Premium"),
+        ], now: now)
+        XCTAssertEqual(withLifetime["Premium"] ?? Date(), nil, "No expiry outlasts every date.")
+    }
+
+    func testMergingKeepsTheLaterExpiry() {
+        let soon = now.addingTimeInterval(60)
+        let later = now.addingTimeInterval(3600)
+        let merged = TNServerGrantRules.merge(["Premium": soon, "Sale": later], ["Premium": later, "Web": nil])
+        XCTAssertEqual(merged["Premium"] ?? nil, later)
+        XCTAssertEqual(merged["Sale"] ?? nil, later)
+        XCTAssertEqual(merged["Web"] ?? Date(), nil)
+    }
+
+    /// Compiled, never run: the server hooks exist with these shapes. (Compile nhưng không chạy.)
+    @MainActor
+    func testTheServerHookSurfaceExists() async {
+        guard Bool.random() && false else { return }
+        let core = TNSubscriptionCore.shared!
+        core.configureServerEntitlements { [TNServerEntitlement(id: "Premium", expirationDate: nil)] }
+        core.configureTransactionHandler { (transaction: TNVerifiedTransaction) in
+            let _: String = transaction.jwsRepresentation
+            let _: UInt64 = transaction.id
+            let _: TNVerifiedTransaction.Source = transaction.source
+        }
+        await core.retryPendingTransactions()
+        let _: Set<String> = core.serverGrantedEntitlements
+    }
+}
